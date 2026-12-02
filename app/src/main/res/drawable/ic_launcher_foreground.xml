@@ -1,0 +1,10 @@
+<!-- Vault X logo: an "X" whose electric-blue stroke passes through a split white stroke,
+     like a bolt sliding through a vault door. Safe zone: 66dp centred in 108dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="9" android:strokeLineCap="round"
+        android:pathData="M38,38 L47.5,47.5 M60.5,60.5 L70,70" />
+    <path android:strokeColor="#2F7BFF" android:strokeWidth="9" android:strokeLineCap="round"
+        android:pathData="M38,70 L70,38" />
+</vector>

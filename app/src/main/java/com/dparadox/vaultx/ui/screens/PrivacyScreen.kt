@@ -1,0 +1,86 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.dparadox.vaultx.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
+
+private val privacySections: List<Pair<String, String>> = listOf(
+    "Your files stay yours" to
+        "Vault X is a file manager with a Telegram cloud drive. It needs all-files access to show, move, copy, delete, search and back up the files on your device. " +
+        "The app has no server of its own, no account, no ads and no analytics. The developer never receives your files, your Telegram details or your usage.",
+    "What leaves your device" to
+        "Only what you choose: files you upload or back up are sent to the Telegram chat you selected, using your own bot token or your own Telegram login (TDLib). " +
+        "Telegram processes them under Telegram's terms and privacy policy. " +
+        "When you create a share link, the selected files are served from your phone through a tunnel service (for example Cloudflare, or an SSH tunnel provider). " +
+        "Anyone who has the link can open those files until you stop sharing. " +
+        "If you connect Google Drive, Vault X talks directly to Google with your own OAuth client; the tokens are stored encrypted on this phone. " +
+        "The FTP server (off by default) makes your files reachable on your local network with the username and password you set, and is not encrypted.",
+    "What is stored on your device" to
+        "Settings, the Telegram bot token / session, the upload queue and history, favorites, recycle bin entries and vault entries are stored in the app's private storage. " +
+        "Secret-vault files are encrypted on the device. If a crash happens, a crash report is saved locally and is only shown to you; it is shared only if you copy and send it yourself. " +
+        "Upload database backups contain file names, local paths and Telegram file ids, and are sent only to your own chat when you ask for it or turn on automatic backup.",
+    "Permissions" to
+        "All-files access (manage your storage), network (Telegram, Google Drive, sharing, FTP), notifications (progress, music controls), foreground services (uploads, sharing, music), biometric (optional app lock).",
+    "Terms of use" to
+        "Vault X is provided free of charge, as is, without warranty of any kind. You use it at your own risk. " +
+        "You are responsible for the files you move, delete, upload or share, and for following the law and Telegram's terms. " +
+        "Deleting, moving or backing up files can fail or be interrupted: keep your own copies of anything important. " +
+        "If you clear the app's data or uninstall it, the vault keys and the local databases can be lost, and encrypted vault files cannot then be recovered. " +
+        "Do not use Vault X to store or share content that is illegal or that you do not have the right to share. " +
+        "The developer is not liable for lost data, lost access, or anything that happens through links you share.",
+    "Changes" to
+        "These terms may change with app updates. You can read them again any time in Settings → Help & about → Privacy policy & terms."
+)
+
+@Composable
+private fun PrivacyText(modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        privacySections.forEach { (title, body) ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(body, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+/** Shown on first launch (and after the terms are reset). Nothing else in the app opens until the user agrees. */
+@Composable
+fun PrivacyAgreeScreen(onAgree: () -> Unit, onDecline: () -> Unit) {
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp)) {
+            Text("Vault X", style = MaterialTheme.typography.headlineMedium)
+            Text("Privacy policy & terms", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(16.dp))
+            PrivacyText()
+        }
+        HorizontalDivider()
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("By tapping “I agree” you accept the privacy policy and terms above.", style = MaterialTheme.typography.bodySmall)
+            Button(onAgree, Modifier.fillMaxWidth()) { Text("I agree") }
+            TextButton(onDecline, Modifier.fillMaxWidth()) { Text("Decline and exit") }
+        }
+    }
+}
+
+/** Read-only copy reachable from Settings. */
+@Composable
+fun PrivacyScreen(nav: NavController) {
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Privacy & terms") }, navigationIcon = {
+            IconButton({ nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") }
+        })
+    }) { pad ->
+        Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(20.dp)) { PrivacyText() }
+    }
+}

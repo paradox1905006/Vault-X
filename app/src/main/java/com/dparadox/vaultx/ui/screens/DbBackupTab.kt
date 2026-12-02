@@ -1,0 +1,189 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.dparadox.vaultx.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.dparadox.vaultx.ServiceLocator
+import com.dparadox.vaultx.data.db.DbBackup
+import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.work.BackupScanner
+import com.dparadox.vaultx.work.DbBackupJob
+import com.dparadox.vaultx.work.DbBackupScheduler
+import com.dparadox.vaultx.work.Intervals
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** daily / weekly / monthly or a custom time like 10m, 6h, 8d. [onApply] gets the text that [Intervals.parse] understands. */
+@Composable
+fun IntervalPicker(current: String, onApply: (String) -> Unit) {
+    val presets = listOf("daily", "weekly", "monthly")
+    var custom by remember(current) { mutableStateOf(if (current in presets) "" else current) }
+    val bad = custom.isNotBlank() && Intervals.parse(custom) == null
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { FilterChip(current == it, { onApply(it) }, label = { Text(it) }) }
+        }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                custom, { custom = it.trim() }, singleLine = true, isError = bad, modifier = Modifier.weight(1f),
+                label = { Text("Custom time") },
+                supportingText = { Text(if (bad) "Use a number + m, h, d or w. Minimum 5m." else "Examples: 10m, 6h, 8d") }
+            )
+            FilledTonalButton({ onApply(custom.lowercase()) }, enabled = custom.isNotBlank() && !bad, modifier = Modifier.padding(top = 8.dp)) { Text("Set") }
+        }
+        Text("Now: ${Intervals.describe(current)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+    }
+}
+
+/** Pause between two uploads: off, 3s, 10s, 40s, 5m, 1h or a custom value like 40s, 5m, 1h (max 24h). */
+@Composable
+fun DelayPicker(current: String, onApply: (String) -> Unit) {
+    val presets = listOf("off", "3s", "10s", "40s", "5m", "1h")
+    var custom by remember(current) { mutableStateOf(if (current in presets) "" else current) }
+    val bad = custom.isNotBlank() && Intervals.parseSeconds(custom) == null
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { FilterChip(current == it, { onApply(it) }, label = { Text(it) }) }
+        }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                custom, { custom = it.trim() }, singleLine = true, isError = bad, modifier = Modifier.weight(1f),
+                label = { Text("Custom delay") },
+                supportingText = { Text(if (bad) "Use a number + s, m or h (max 24h)." else "Examples: 40s, 5m, 1h") }
+            )
+            FilledTonalButton({ onApply(custom.lowercase()) }, enabled = custom.isNotBlank() && !bad, modifier = Modifier.padding(top = 8.dp)) { Text("Set") }
+        }
+        Text("Now: ${Intervals.describeSeconds(current)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+    }
+}
+
+/** "DB" tab of the Cloud screen: what was uploaded / not uploaded, plus export, import and Telegram backup of that list. */
+@Composable
+fun DbBackupTab(sl: ServiceLocator) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uploads by sl.db.tgDao().all().collectAsState(emptyList())
+    val queue by sl.db.queueDao().all().collectAsState(emptyList())
+    val backupCount by sl.db.backupDao().count().collectAsState(0)
+    val autoOn by sl.settings.dbAutoEnabled.collectAsState(false)
+    val autoInt by sl.settings.dbAutoInterval.collectAsState("daily")
+    var view by rememberSaveable { mutableStateOf(0) }       // 0 uploaded, 1 not uploaded
+    var busy by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf<List<BackupScanner.Candidate>?>(null) }
+
+    val waiting = queue.filter { it.status != "DONE" }
+
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)?.use { DbBackup.export(sl, it) } ?: error("Cannot write the file") }
+            }
+            Toast.makeText(ctx, if (r.isSuccess) "Database exported" else "Export failed: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { DbBackup.import(sl, it) } ?: error("Cannot read the file") }
+            }
+            r.onSuccess { Toast.makeText(ctx, "Imported ${it.uploads} uploaded files and ${it.history} backup records", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(ctx, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Upload database", style = MaterialTheme.typography.titleMedium)
+                    Text("Uploaded to Telegram: ${uploads.size} files (${FileOps.formatSize(uploads.sumOf { it.fileSize })})")
+                    Text("Backed up by schedule: $backupCount files")
+                    Text("Not uploaded yet: ${waiting.size} in queue" + (scanned?.let { " + ${it.size} new in backup folders" } ?: ""))
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ exporter.launch(DbBackup.fileName()) }) { Icon(Icons.Rounded.FileUpload, null); Spacer(Modifier.width(4.dp)); Text("Export") }
+                FilledTonalButton({ importer.launch(arrayOf("*/*")) }) { Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(4.dp)); Text("Import") }
+            }
+        }
+        item {
+            Button({
+                scope.launch {
+                    busy = true
+                    val r = DbBackupJob.uploadNow(ctx, sl)
+                    busy = false
+                    Toast.makeText(ctx, if (r.isSuccess) "Database uploaded to Telegram and pinned" else (r.exceptionOrNull()?.message ?: "Upload failed"), Toast.LENGTH_LONG).show()
+                }
+            }, enabled = !busy) {
+                Icon(Icons.Rounded.PushPin, null); Spacer(Modifier.width(6.dp)); Text(if (busy) "Uploading…" else "Upload to Telegram (auto-pin)")
+            }
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Auto upload to Telegram", style = MaterialTheme.typography.titleSmall)
+                            Text("Uploads and pins a fresh copy, the previous pin is replaced.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(autoOn, { v -> scope.launch { sl.settings.setDbAutoEnabled(v); DbBackupScheduler.apply(ctx, sl.settings) } })
+                    }
+                    if (autoOn) IntervalPicker(autoInt) { v -> scope.launch { sl.settings.setDbAutoInterval(v); DbBackupScheduler.apply(ctx, sl.settings) } }
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(view == 0, { view = 0 }, label = { Text("Uploaded (${uploads.size})") })
+                FilterChip(view == 1, { view = 1 }, label = { Text("Not uploaded (${waiting.size + (scanned?.size ?: 0)})") })
+            }
+        }
+        if (view == 1) {
+            item {
+                OutlinedButton({
+                    scope.launch {
+                        busy = true
+                        scanned = BackupScanner.pending(sl).filter { c -> sl.db.queueDao().queuedFp(c.fp) == 0 }
+                        busy = false
+                    }
+                }, enabled = !busy) { Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(6.dp)); Text("Scan backup folders") }
+            }
+            items(waiting, key = { "q" + it.id }) { q ->
+                ListItem(headlineContent = { Text(File(q.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(q.status + (q.error?.let { " — $it" } ?: "")) })
+            }
+            items((scanned ?: emptyList()).take(300), key = { "s" + it.fp }) { c ->
+                ListItem(headlineContent = { Text(c.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text("Not backed up yet • ${FileOps.formatSize(c.file.length())}", maxLines = 1) })
+            }
+            if (waiting.isEmpty() && (scanned?.isEmpty() != false)) item { Text("Nothing waiting. Tap “Scan backup folders” to look for new files.") }
+        } else {
+            items(uploads.take(500), key = { "u" + it.id }) { u ->
+                ListItem(headlineContent = { Text(u.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text("${FileOps.formatSize(u.fileSize)}${if (u.folderPath.isNotBlank()) " • ${u.folderPath}" else ""}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            }
+            if (uploads.size > 500) item { Text("Showing 500 of ${uploads.size}. Export to get the full list.") }
+        }
+    }
+}

@@ -1,0 +1,355 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.dparadox.vaultx.ui.screens
+
+import android.os.Environment
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.dparadox.vaultx.VaultXApp
+import com.dparadox.vaultx.ui.MainViewModel
+import com.dparadox.vaultx.data.db.CloudSync
+import com.dparadox.vaultx.data.db.QueueItem
+import com.dparadox.vaultx.data.db.TgUpload
+import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.ui.openWithChooser
+import com.dparadox.vaultx.work.BackupScheduler
+import com.dparadox.vaultx.work.TransferTracker
+import com.dparadox.vaultx.work.Uploads
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.io.File
+
+@Composable
+fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
+    val ctx = LocalContext.current
+    val sl = remember { (ctx.applicationContext as VaultXApp).sl }
+    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableStateOf(0) }
+    val uploads by sl.db.tgDao().all().collectAsState(emptyList())
+    val queue by sl.db.queueDao().all().collectAsState(emptyList())
+    val backups by sl.db.backupDao().recent().collectAsState(emptyList())
+    val backupCount by sl.db.backupDao().count().collectAsState(0)
+    val xfer by sl.transfers.state.collectAsState()
+    val mode by sl.settings.tgMode.collectAsState("bot")
+    var syncing by remember { mutableStateOf(false) }
+    var syncMsg by remember { mutableStateOf("") }
+    var folderFilter by rememberSaveable { mutableStateOf("") }
+    var status by remember { mutableStateOf("Checking Telegram…") }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var picker by remember { mutableStateOf(false) }
+    var editUpload by remember { mutableStateOf<TgUpload?>(null) }
+    var editQueue by remember { mutableStateOf<QueueItem?>(null) }
+    val chatId by sl.settings.tgChat.collectAsState("")
+    val chatName by sl.settings.tgChatName.collectAsState("")
+
+    LaunchedEffect(Unit) {
+        status = sl.telegram.getMe().fold({ "Connected as @$it" }, { "Not connected: ${it.message}" })
+    }
+
+    // TDLib can read the channel: list everything that is in it (also what was uploaded before / elsewhere).
+    suspend fun syncChannel() {
+        if (syncing) return
+        syncing = true
+        CloudSync.sync(sl)
+            .onSuccess { n -> syncMsg = if (n > 0) "Found $n new file(s) in the channel" else "Channel list is up to date" }
+            .onFailure { syncMsg = it.message ?: "Could not read the channel" }
+        syncing = false
+    }
+    LaunchedEffect(tab, mode, chatId) { if (tab == 0 && mode == "tdlib") syncChannel() }
+
+    // Folder/name come from the Telegram caption (editable), so never let them climb out of VaultX_Restore.
+    fun safePath(part: String) = part.split('/', '\\').filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
+
+    fun dest(u: TgUpload): File {
+        val folder = safePath(u.folderPath)
+        val name = safePath(u.fileName).replace("/", "_").ifBlank { "file" }
+        return File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "VaultX_Restore/" + (if (folder.isEmpty()) "" else "$folder/") + name
+        )
+    }
+
+    fun inFolder(u: TgUpload) = folderFilter.isEmpty() || u.folderPath == folderFilter || u.folderPath.startsWith("$folderFilter/")
+
+    var restoreJob by remember { mutableStateOf<Job?>(null) }
+    var restoreDone by remember { mutableIntStateOf(0) }
+    var restoreTotal by remember { mutableIntStateOf(0) }
+    var restoreFailed by remember { mutableIntStateOf(0) }
+
+    // Several files are downloaded at the same time (4 at once), which is much faster than one by one.
+    fun download(list: List<TgUpload>) {
+        if (list.isEmpty()) { Toast.makeText(ctx, "Nothing to restore", Toast.LENGTH_SHORT).show(); return }
+        if (restoreJob?.isActive == true) { Toast.makeText(ctx, "A restore is already running", Toast.LENGTH_SHORT).show(); return }
+        restoreDone = 0; restoreFailed = 0; restoreTotal = list.size
+        restoreJob = scope.launch {
+            var last = ""
+            val gate = Semaphore(4)
+            coroutineScope {
+                list.map { u ->
+                    async {
+                        gate.withPermit {
+                            val d = dest(u)
+                            d.parentFile?.mkdirs()
+                            sl.telegram.download(u.fileId, FileOps.unique(d.parentFile!!, d.name))
+                                .onFailure { restoreFailed++; last = it.message ?: "" }
+                            restoreDone++
+                        }
+                    }
+                }.awaitAll()
+            }
+            Toast.makeText(ctx, "Restored ${restoreDone - restoreFailed} of ${list.size}${if (restoreFailed > 0) " ($last)" else ""}\nSaved in Download/VaultX_Restore", Toast.LENGTH_LONG).show()
+            restoreTotal = 0
+        }
+    }
+
+    // Download one file to the cache and let the user pick the app (browser / video player / ...).
+    fun openWith(u: TgUpload) {
+        scope.launch {
+            val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
+            val target = File(dir, safePath(u.fileName).replace("/", "_").ifBlank { "file" })
+            Toast.makeText(ctx, "Downloading ${u.fileName}…", Toast.LENGTH_SHORT).show()
+            val r = if (target.exists() && target.length() == u.fileSize && u.fileSize > 0) Result.success(Unit)
+            else sl.telegram.download(u.fileId, target.also { it.delete() }).map { }
+            r.onSuccess { openWithChooser(ctx, target) }
+                .onFailure { Toast.makeText(ctx, "Download failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    fun resend(u: TgUpload) {
+        scope.launch {
+            sl.telegram.resend(u.chatId, u.messageId, u.fileId).onSuccess { sent ->
+                sl.db.tgDao().insert(u.copy(id = 0, chatId = sent.chatId, messageId = sent.messageId, uploadedAt = System.currentTimeMillis()))
+                Toast.makeText(ctx, "Sent again", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(ctx, "Resend failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    fun saveEdit(u: TgUpload, text: String) {
+        scope.launch {
+            val name = text.substringAfterLast('/').ifBlank { u.fileName }
+            val folder = if (text.contains('/')) text.substringBeforeLast('/') else ""
+            sl.telegram.editCaption(u.chatId, u.messageId, text).onSuccess {
+                sl.db.tgDao().rename(u.id, name, folder)
+                Toast.makeText(ctx, "Caption updated", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(ctx, "Edit failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Text("Telegram Cloud", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 0.dp))
+        Text(status, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp))
+        if (status.startsWith("Not connected")) TextButton({ main.tab = 4 }, Modifier.padding(horizontal = 8.dp)) { Text("Open Telegram settings") }
+        Card(Modifier.fillMaxWidth().padding(16.dp, 8.dp)) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Upload destination", style = MaterialTheme.typography.labelMedium)
+                    Text(chatName.ifBlank { if (chatId.isBlank()) "Saved Messages / not chosen" else chatId }, style = MaterialTheme.typography.titleMedium)
+                }
+                FilledTonalButton({ picker = true }) { Text("Choose / create") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton({ nav.navigate("drive") }, Modifier.weight(1f)) {
+                Icon(Icons.Rounded.CloudQueue, null); Spacer(Modifier.width(6.dp)); Text("Google Drive", maxLines = 1)
+            }
+            FilledTonalButton({ nav.navigate("ftp") }, Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Dns, null); Spacer(Modifier.width(6.dp)); Text("FTP server", maxLines = 1)
+            }
+        }
+        if (picker) ChatPickerDialog(sl) { picker = false }
+        editUpload?.let { u ->
+            InputDialog("Edit caption (folder/name)", if (u.folderPath.isBlank()) u.fileName else u.folderPath + "/" + u.fileName,
+                { editUpload = null }) { saveEdit(u, it); editUpload = null }
+        }
+        editQueue?.let { q ->
+            InputDialog("Edit caption folder", q.relPath, { editQueue = null }) {
+                scope.launch { sl.db.queueDao().update(q.copy(relPath = it.trim('/'))) }; editQueue = null
+            }
+        }
+        if (xfer.active) {
+            Card(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "${xfer.label} ${minOf(xfer.filesDone + 1, maxOf(xfer.filesTotal, 1))} of ${xfer.filesTotal} · ${xfer.percent}%",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    LinearProgressIndicator(progress = { xfer.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    if (xfer.fileName.isNotBlank()) Text(xfer.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    if (xfer.waitSec > 0) Text("Waiting ${xfer.waitSec}s before the next file (flood-wait protection)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                    Text(
+                        "Speed ${TransferTracker.speedText(xfer.speedBps)} · ${TransferTracker.etaText(xfer.etaSec)} left · " +
+                            "${FileOps.formatSize(xfer.bytesDone)} of ${FileOps.formatSize(xfer.bytesTotal)}",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+        }
+        if (restoreTotal > 0) {
+            Card(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Restoring $restoreDone of $restoreTotal" + if (restoreFailed > 0) " · $restoreFailed failed" else "", style = MaterialTheme.typography.titleSmall)
+                        LinearProgressIndicator(progress = { restoreDone / restoreTotal.toFloat() }, modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton({ restoreJob?.cancel(); restoreTotal = 0 }) { Text("Cancel") }
+                }
+            }
+        }
+        TabRow(tab) {
+            listOf("Files (${uploads.size})", "Queue (${queue.count { it.status != "DONE" }})", "Backup", "DB").forEachIndexed { i, t ->
+                Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) })
+            }
+        }
+        when (tab) {
+            0 -> Column {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(filter, { filter = it }, singleLine = true, placeholder = { Text("Search uploaded files") }, modifier = Modifier.weight(1f))
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ download(uploads) }) { Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(4.dp)); Text("Restore all (${uploads.size})") }
+                    if (folderFilter.isNotEmpty()) {
+                        val n = uploads.count { inFolder(it) }
+                        FilledTonalButton({ download(uploads.filter { inFolder(it) }) }) { Icon(Icons.Rounded.Folder, null); Spacer(Modifier.width(4.dp)); Text("Restore folder ($n)") }
+                    }
+                    if (filter.isNotBlank()) {
+                        val n = uploads.count { it.fileName.contains(filter, true) || it.folderPath.contains(filter, true) }
+                        FilledTonalButton({ download(uploads.filter { it.fileName.contains(filter, true) || it.folderPath.contains(filter, true) }) }) { Text("Restore results ($n)") }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (mode == "tdlib") {
+                        FilledTonalButton({ scope.launch { syncChannel() } }, enabled = !syncing) {
+                            Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text(if (syncing) "Reading channel…" else "Refresh from channel")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text(
+                            "Bot API cannot read the channel, so this list only has files uploaded from this app. Switch to TDLib in Settings to list everything in the channel.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+                if (syncMsg.isNotBlank() && mode == "tdlib") Text(syncMsg, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                val folders = remember(uploads) { uploads.map { it.folderPath }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().toList().sortedBy { it.first } }
+                if (folders.isNotEmpty()) {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { FilterChip(folderFilter.isEmpty(), { folderFilter = "" }, label = { Text("All files") }) }
+                        items(folders, key = { it.first }) { (name, n) ->
+                            FilterChip(folderFilter == name, { folderFilter = if (folderFilter == name) "" else name },
+                                leadingIcon = { Icon(Icons.Rounded.Folder, null, Modifier.size(18.dp)) }, label = { Text("$name ($n)") })
+                        }
+                    }
+                }
+                LazyColumn {
+                    if (uploads.isEmpty()) item { Text(if (mode == "tdlib") "Nothing found in this channel yet." else "Nothing uploaded yet. In Files, select items and tap the cloud-upload icon.", Modifier.padding(16.dp)) }
+                    items(uploads.filter { (it.fileName.contains(filter, true) || it.folderPath.contains(filter, true)) && inFolder(it) }, key = { it.id }) { u ->
+                        ListItem(
+                            headlineContent = { Text(u.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text("${FileOps.formatSize(u.fileSize)}${if (u.folderPath.isNotBlank()) " • ${u.folderPath}" else ""} • msg ${u.messageId}") },
+                            trailingContent = {
+                                var menu by remember { mutableStateOf(false) }
+                                Row {
+                                    IconButton({ download(listOf(u)) }) { Icon(Icons.Rounded.Download, "Download") }
+                                    Box {
+                                        IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                                        DropdownMenu(menu, { menu = false }) {
+                                            DropdownMenuItem(text = { Text("Open with…") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                                                onClick = { menu = false; openWith(u) })
+                                            DropdownMenuItem(text = { Text("Send again") }, leadingIcon = { Icon(Icons.Rounded.Send, null) },
+                                                onClick = { menu = false; resend(u) })
+                                            DropdownMenuItem(text = { Text("Edit caption") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                                onClick = { menu = false; editUpload = u })
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            1 -> Column {
+                val running = queue.any { it.status == "PENDING" || it.status == "UPLOADING" }
+                val paused = queue.any { it.status == "PAUSED" }
+                Row(Modifier.padding(12.dp, 12.dp, 12.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (running) FilledTonalButton({ scope.launch { Uploads.pauseAll(sl) } }) { Icon(Icons.Rounded.Pause, null); Spacer(Modifier.width(4.dp)); Text("Pause all") }
+                    if (paused) FilledTonalButton({ scope.launch { Uploads.resumeAll(ctx, sl) } }) { Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Resume all") }
+                    if (queue.any { it.status != "DONE" }) OutlinedButton({ scope.launch { Uploads.cancelAll(sl) } }) { Icon(Icons.Rounded.Close, null); Spacer(Modifier.width(4.dp)); Text("Cancel all") }
+                }
+                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ scope.launch { sl.db.queueDao().retryFailed(); Uploads.kick(ctx, sl) } }) { Text("Retry failed") }
+                    OutlinedButton({ scope.launch { sl.db.queueDao().clearDone() } }) { Text("Clear done") }
+                }
+                LazyColumn {
+                    if (queue.isEmpty()) item { Text("The upload queue is empty.", Modifier.padding(16.dp)) }
+                    items(queue, key = { it.id }) { q ->
+                        val live = xfer.active && xfer.queueId == q.id
+                        ListItem(
+                            headlineContent = { Text(File(q.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = {
+                                Column {
+                                    Text(
+                                        if (live) "UPLOADING · ${xfer.filePercent}% · ${TransferTracker.speedText(xfer.speedBps)} · ${TransferTracker.etaText(xfer.etaSec)} left"
+                                        else q.status + (q.error?.let { " — $it" } ?: "")
+                                    )
+                                    if (live) LinearProgressIndicator(progress = { xfer.filePercent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                                }
+                            },
+                            trailingContent = {
+                                Row {
+                                    if (q.status == "PENDING" || q.status == "PAUSED") {
+                                        IconButton({ scope.launch { sl.db.queueDao().update(q.copy(priority = q.priority + 1)) } }) { Icon(Icons.Rounded.ArrowUpward, "Priority") }
+                                    }
+                                    if (q.status == "PENDING" || q.status == "UPLOADING") {
+                                        IconButton({ scope.launch { Uploads.pause(sl, q) } }) { Icon(Icons.Rounded.Pause, "Pause") }
+                                    }
+                                    if (q.status == "PAUSED") {
+                                        IconButton({ scope.launch { Uploads.resume(ctx, sl, q) } }) { Icon(Icons.Rounded.PlayArrow, "Resume") }
+                                    }
+                                    if (q.status == "DONE") IconButton({ scope.launch { sl.db.queueDao().update(q.copy(status = "PENDING", error = null)); Uploads.kick(ctx, sl) } }) { Icon(Icons.Rounded.Replay, "Resend") }
+                                    if (q.status != "UPLOADING") IconButton({ editQueue = q }) { Icon(Icons.Rounded.Edit, "Edit") }
+                                    if (q.status == "FAILED") IconButton({ scope.launch { sl.db.queueDao().update(q.copy(status = "PENDING", error = null)); Uploads.kick(ctx, sl) } }) { Icon(Icons.Rounded.Refresh, "Retry") }
+                                    IconButton({ scope.launch { Uploads.cancel(sl, q) } }) { Icon(Icons.Rounded.Close, "Cancel") }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            2 -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Configure folders, schedule and rules in Settings → Auto backup. New files are put in the Queue tab, where each can be paused or cancelled.")
+                Button({ BackupScheduler.runNow(ctx); Toast.makeText(ctx, "Backup started", Toast.LENGTH_SHORT).show() }) { Text("Backup now") }
+                Text("Uploaded by backup ($backupCount)", style = MaterialTheme.typography.titleMedium)
+                LazyColumn {
+                    items(backups, key = { it.fp }) { b ->
+                        ListItem(headlineContent = { Text(File(b.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text("${FileOps.formatSize(b.size)} • ${b.path}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                    if (backupCount > backups.size) item { Text("Showing the newest ${backups.size}. Export the database in the DB tab to get the full list.", Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium) }
+                }
+            }
+            else -> DbBackupTab(sl)
+        }
+    }
+}
