@@ -115,3 +115,5 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 - Share tab: hero card with live numbers (links, online, traffic) and buttons New link, Tunnel console, FTP server and a how-it-works shortcut; nicer empty state.
 - Tunnel console: now shows status (tunnel program, active links, public URL) and the log. The share-files option is gone from it; the old controls are behind "Diagnostic tools".
 - Cloud tab: Google Drive and FTP server buttons under the upload destination (they are also in Tools).
+
+Inspired by Cx File Explorer & TeleDrive, but built from scratch
