@@ -32,7 +32,9 @@ class FtpServer(
     private val user: String,
     private val pass: String,
     private val showHidden: Boolean,
-    private val readOnly: Boolean
+    private val readOnly: Boolean,
+    /** Called for DELE; return true when the file was handled (moved to the recycle bin). null = delete for good. */
+    private val onDelete: ((File) -> Boolean)? = null
 ) {
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
@@ -310,7 +312,7 @@ class FtpServer(
                 "DELE" -> {
                     if (denyWrite()) return true
                     val f = resolve(arg)
-                    if (f != null && f.isFile && f.delete()) reply(250, "Deleted") else reply(550, "Cannot delete")
+                    if (f != null && f.isFile && (onDelete?.invoke(f) ?: f.delete())) reply(250, "Deleted") else reply(550, "Cannot delete")
                 }
                 "MKD", "XMKD" -> {
                     if (denyWrite()) return true

@@ -53,6 +53,7 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<TdApi.Message>>()
     /** Upload progress listeners by TDLib file id. */
     private val progressFor = ConcurrentHashMap<Int, (Long) -> Unit>()
+    private val downloadProgressFor = ConcurrentHashMap<Int, (Long) -> Unit>()
     @Volatile private var sendingChat = 0L
     @Volatile private var sendingTemp = 0L
 
@@ -94,7 +95,10 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         }
         when (obj) {
             is TdApi.UpdateAuthorizationState -> handleAuth(obj.authorizationState)
-            is TdApi.UpdateFile -> progressFor[obj.file.id]?.invoke(obj.file.remote.uploadedSize)
+            is TdApi.UpdateFile -> {
+                progressFor[obj.file.id]?.invoke(obj.file.remote.uploadedSize)
+                downloadProgressFor[obj.file.id]?.invoke(obj.file.local.downloadedSize)
+            }
             is TdApi.UpdateMessageSendSucceeded -> deferredFor(obj.oldMessageId).complete(obj.message)
             is TdApi.UpdateMessageSendFailed -> deferredFor(obj.oldMessageId)
                 .completeExceptionally(IOException("Telegram refused the message: " + obj.toString().take(300)))
@@ -349,13 +353,29 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         }
     }
 
-    override suspend fun download(fileId: String, dest: File): Result<File> = withContext(Dispatchers.IO) {
+    override suspend fun maxUploadBytes(): Long = 2000L * 1024 * 1024
+
+    override suspend fun pinnedDocument(): Result<RemoteFile?> = withContext(Dispatchers.IO) {
+        runCatching<RemoteFile?> {
+            ready()
+            val chat = resolveChat()
+            val m = call(TdApi.GetChatPinnedMessage().apply { chatId = chat }) as TdApi.Message
+            remoteOf(m, chat) ?: throw IOException("The pinned message is not a file")
+        }
+    }
+
+    override suspend fun download(fileId: String, dest: File, onProgress: ((Long) -> Unit)?): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             ready()
             val remote = call(TdApi.GetRemoteFile().apply { remoteFileId = fileId }) as TdApi.File
-            val f = call(TdApi.DownloadFile().apply {
-                this.fileId = remote.id; priority = 32; offset = 0; limit = 0; synchronous = true
-            }) as TdApi.File
+            if (onProgress != null) downloadProgressFor[remote.id] = onProgress
+            val f = try {
+                call(TdApi.DownloadFile().apply {
+                    this.fileId = remote.id; priority = 32; offset = 0; limit = 0; synchronous = true
+                }) as TdApi.File
+            } finally {
+                downloadProgressFor.remove(remote.id)
+            }
             require(f.local.isDownloadingCompleted) { "Download did not complete" }
             dest.parentFile?.mkdirs()
             File(f.local.path).copyTo(dest, overwrite = true)

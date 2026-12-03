@@ -28,6 +28,7 @@ import com.dparadox.vaultx.data.db.TgUpload
 import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.ui.openWithChooser
 import com.dparadox.vaultx.work.BackupScheduler
+import com.dparadox.vaultx.work.RestoreManager
 import com.dparadox.vaultx.work.TransferTracker
 import com.dparadox.vaultx.work.Uploads
 import kotlinx.coroutines.Job
@@ -91,35 +92,15 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
 
     fun inFolder(u: TgUpload) = folderFilter.isEmpty() || u.folderPath == folderFilter || u.folderPath.startsWith("$folderFilter/")
 
-    var restoreJob by remember { mutableStateOf<Job?>(null) }
-    var restoreDone by remember { mutableIntStateOf(0) }
-    var restoreTotal by remember { mutableIntStateOf(0) }
-    var restoreFailed by remember { mutableIntStateOf(0) }
+    val restore by sl.restores.state.collectAsState()
+    val restoreMsg by RestoreManager.lastResult.collectAsState()
 
-    // Several files are downloaded at the same time (4 at once), which is much faster than one by one.
+    // Restore runs in a foreground service (progress in the notification panel too), four files at a time;
+    // big files that were uploaded in parts are joined again.
     fun download(list: List<TgUpload>) {
         if (list.isEmpty()) { Toast.makeText(ctx, "Nothing to restore", Toast.LENGTH_SHORT).show(); return }
-        if (restoreJob?.isActive == true) { Toast.makeText(ctx, "A restore is already running", Toast.LENGTH_SHORT).show(); return }
-        restoreDone = 0; restoreFailed = 0; restoreTotal = list.size
-        restoreJob = scope.launch {
-            var last = ""
-            val gate = Semaphore(4)
-            coroutineScope {
-                list.map { u ->
-                    async {
-                        gate.withPermit {
-                            val d = dest(u)
-                            d.parentFile?.mkdirs()
-                            sl.telegram.download(u.fileId, FileOps.unique(d.parentFile!!, d.name))
-                                .onFailure { restoreFailed++; last = it.message ?: "" }
-                            restoreDone++
-                        }
-                    }
-                }.awaitAll()
-            }
-            Toast.makeText(ctx, "Restored ${restoreDone - restoreFailed} of ${list.size}${if (restoreFailed > 0) " ($last)" else ""}\nSaved in Download/VaultX_Restore", Toast.LENGTH_LONG).show()
-            restoreTotal = 0
-        }
+        if (RestoreManager.running) { Toast.makeText(ctx, "A restore is already running", Toast.LENGTH_SHORT).show(); return }
+        RestoreManager.start(ctx, sl, list)
     }
 
     // Download one file to the cache and let the user pick the app (browser / video player / ...).
@@ -204,14 +185,30 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                 }
             }
         }
-        if (restoreTotal > 0) {
+        if (restore.active) {
+            Card(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Restoring ${minOf(restore.filesDone + 1, maxOf(restore.filesTotal, 1))} of ${restore.filesTotal} · ${restore.percent}%",
+                            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall
+                        )
+                        TextButton({ RestoreManager.cancel() }) { Text("Cancel") }
+                    }
+                    LinearProgressIndicator(progress = { restore.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    if (restore.fileName.isNotBlank()) Text(restore.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Speed ${TransferTracker.speedText(restore.speedBps)} · ${TransferTracker.etaText(restore.etaSec)} left · " +
+                            "${FileOps.formatSize(restore.bytesDone)} of ${FileOps.formatSize(restore.bytesTotal)}",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+        } else if (restoreMsg.isNotBlank()) {
             Card(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Restoring $restoreDone of $restoreTotal" + if (restoreFailed > 0) " · $restoreFailed failed" else "", style = MaterialTheme.typography.titleSmall)
-                        LinearProgressIndicator(progress = { restoreDone / restoreTotal.toFloat() }, modifier = Modifier.fillMaxWidth())
-                    }
-                    TextButton({ restoreJob?.cancel(); restoreTotal = 0 }) { Text("Cancel") }
+                    Text(restoreMsg, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton({ RestoreManager.clearResult() }) { Text("OK") }
                 }
             }
         }

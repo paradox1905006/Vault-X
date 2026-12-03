@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.dparadox.vaultx.security.Crypto
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.vxStore by preferencesDataStore("vaultx_settings")
@@ -25,7 +26,6 @@ class Settings(private val ctx: Context) {
         val backupInt = stringPreferencesKey("backup_interval")
         val folders = stringSetPreferencesKey("backup_folders")
         val theme = stringPreferencesKey("theme")
-        val liquidGlass = booleanPreferencesKey("liquid_glass")
         val lock = booleanPreferencesKey("app_lock")
         val cfPath = stringPreferencesKey("cf_path")
         val shortcuts = stringSetPreferencesKey("custom_shortcuts")
@@ -34,6 +34,11 @@ class Settings(private val ctx: Context) {
         val dbAutoInt = stringPreferencesKey("db_auto_interval")
         val dbLastMsg = stringPreferencesKey("db_last_msg")
         val uploadDelay = stringPreferencesKey("upload_delay")
+        val tunnelProto = stringPreferencesKey("tunnel_protocol")
+        val splitSize = stringPreferencesKey("split_size")
+        val cfDomain = stringPreferencesKey("cf_domain")
+        val cfTunnelToken = stringPreferencesKey("cf_tunnel_token")
+        val cfApiToken = stringPreferencesKey("cf_api_token")
         val ftpPort = intPreferencesKey("ftp_port")
         val ftpUser = stringPreferencesKey("ftp_user")
         val ftpPass = stringPreferencesKey("ftp_pass")
@@ -46,6 +51,8 @@ class Settings(private val ctx: Context) {
         val gdAccess = stringPreferencesKey("gd_access")
         val gdExpiry = longPreferencesKey("gd_expiry")
         val gdEmail = stringPreferencesKey("gd_email")
+        val gdAccounts = stringPreferencesKey("gd_accounts")
+        val gdActive = stringPreferencesKey("gd_active")
     }
 
     private fun <T> f(k: Preferences.Key<T>, d: T): Flow<T> = ctx.vxStore.data.map { it[k] ?: d }
@@ -73,7 +80,6 @@ class Settings(private val ctx: Context) {
     val backupInterval = f(K.backupInt, "daily");       suspend fun setBackupInterval(v: String) = p(K.backupInt, v)
     val backupFolders = f(K.folders, emptySet<String>()); suspend fun setBackupFolders(v: Set<String>) = p(K.folders, v)
     val theme = f(K.theme, "system");                   suspend fun setTheme(v: String) = p(K.theme, v)
-    val liquidGlass = f(K.liquidGlass, true);           suspend fun setLiquidGlass(v: Boolean) = p(K.liquidGlass, v)
     val appLock = f(K.lock, false);                     suspend fun setAppLock(v: Boolean) = p(K.lock, v)
     /** Custom Files shortcuts, each encoded as "createdAt|type|value|label" (type = dir or ext). */
     val shortcuts = f(K.shortcuts, emptySet<String>());   suspend fun setShortcuts(v: Set<String>) = p(K.shortcuts, v)
@@ -89,6 +95,23 @@ class Settings(private val ctx: Context) {
     /** Pause between two Telegram uploads (flood-wait protection): "off", "3s", "40s", "5m", "1h" ... */
     val uploadDelay = f(K.uploadDelay, "off");          suspend fun setUploadDelay(v: String) = p(K.uploadDelay, v.trim().lowercase())
 
+    /** Part size for big files: "auto" (the largest a message can carry), or e.g. "100mb", "500mb", "1gb". */
+    val splitSize = f(K.splitSize, "auto");             suspend fun setSplitSize(v: String) = p(K.splitSize, v.trim().lowercase())
+
+    // ---- your own domain on Cloudflare (named tunnel); tokens are stored encrypted ----
+    val cfDomain = f(K.cfDomain, "");                   suspend fun setCfDomain(v: String) = p(K.cfDomain, v.trim().lowercase())
+    val cfTunnelToken: Flow<String> = ctx.vxStore.data.map { pr ->
+        pr[K.cfTunnelToken]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") } ?: ""
+    }
+    suspend fun setCfTunnelToken(v: String) = p(K.cfTunnelToken, if (v.isBlank()) "" else Crypto.encryptString(v.trim()))
+    val cfApiToken: Flow<String> = ctx.vxStore.data.map { pr ->
+        pr[K.cfApiToken]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") } ?: ""
+    }
+    suspend fun setCfApiToken(v: String) = p(K.cfApiToken, if (v.isBlank()) "" else Crypto.encryptString(v.trim()))
+
+    /** cloudflared transport: "http2" (default), "quic" (often faster on mobile networks) or "auto". */
+    val tunnelProtocol = f(K.tunnelProto, "http2");     suspend fun setTunnelProtocol(v: String) = p(K.tunnelProto, v)
+
     // ---- FTP server ----
     val ftpPort = f(K.ftpPort, 2121);                   suspend fun setFtpPort(v: Int) = p(K.ftpPort, v)
     val ftpUser = f(K.ftpUser, "vaultx");               suspend fun setFtpUser(v: String) = p(K.ftpUser, v.trim().ifBlank { "vaultx" })
@@ -103,19 +126,47 @@ class Settings(private val ctx: Context) {
         pr[K.gdSecret]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") } ?: ""
     }
     suspend fun setGdSecret(v: String) = p(K.gdSecret, if (v.isBlank()) "" else Crypto.encryptString(v.trim()))
-    val gdRefresh: Flow<String> = ctx.vxStore.data.map { pr ->
-        pr[K.gdRefresh]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") } ?: ""
-    }
-    val gdAccess: Flow<String> = ctx.vxStore.data.map { pr ->
-        pr[K.gdAccess]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") } ?: ""
-    }
-    val gdExpiry = f(K.gdExpiry, 0L)
-    val gdEmail = f(K.gdEmail, "");                     suspend fun setGdEmail(v: String) = p(K.gdEmail, v)
-    suspend fun setGdTokens(refresh: String?, access: String, expiryAt: Long) {
-        ctx.vxStore.edit {
-            if (refresh != null) it[K.gdRefresh] = if (refresh.isBlank()) "" else Crypto.encryptString(refresh)
-            it[K.gdAccess] = if (access.isBlank()) "" else Crypto.encryptString(access)
-            it[K.gdExpiry] = expiryAt
+    /** Signed-in Google accounts (several allowed). Stored encrypted as one JSON text. */
+    val gdAccounts: Flow<List<GdAccount>> = ctx.vxStore.data.map { pr ->
+        val raw = pr[K.gdAccounts]
+        if (raw != null) {
+            parseAccounts(runCatching { Crypto.decryptString(raw) }.getOrDefault("[]"))
+        } else {
+            // sign-in made with v0.1.4 - v0.1.6 (single account)
+            val old = pr[K.gdRefresh]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") }.orEmpty()
+            if (old.isEmpty()) emptyList() else listOf(
+                GdAccount(
+                    pr[K.gdEmail].orEmpty().ifBlank { "Google account" }, old,
+                    pr[K.gdAccess]?.let { runCatching { Crypto.decryptString(it) }.getOrDefault("") }.orEmpty(), pr[K.gdExpiry] ?: 0L
+                )
+            )
         }
     }
+    /** Email of the account that is used right now ("" = the first one). */
+    val gdActive = f(K.gdActive, "");                   suspend fun setGdActive(v: String) = p(K.gdActive, v)
+
+    private suspend fun saveGdAccounts(l: List<GdAccount>) {
+        ctx.vxStore.edit { it[K.gdAccounts] = Crypto.encryptString(accountsJson(l)) }
+    }
+    suspend fun upsertGdAccount(a: GdAccount) { saveGdAccounts(gdAccounts.first().filter { it.email != a.email } + a) }
+    suspend fun updateGdAccess(email: String, access: String, expiry: Long) {
+        saveGdAccounts(gdAccounts.first().map { if (it.email == email) it.copy(access = access, expiry = expiry) else it })
+    }
+    suspend fun removeGdAccount(email: String) { saveGdAccounts(gdAccounts.first().filter { it.email != email }) }
+}
+
+data class GdAccount(val email: String, val refresh: String, val access: String, val expiry: Long)
+
+private fun parseAccounts(json: String): List<GdAccount> = runCatching {
+    val a = org.json.JSONArray(json)
+    (0 until a.length()).map {
+        val o = a.getJSONObject(it)
+        GdAccount(o.getString("email"), o.getString("refresh"), o.optString("access"), o.optLong("expiry"))
+    }
+}.getOrDefault(emptyList())
+
+private fun accountsJson(l: List<GdAccount>): String {
+    val a = org.json.JSONArray()
+    l.forEach { a.put(org.json.JSONObject().put("email", it.email).put("refresh", it.refresh).put("access", it.access).put("expiry", it.expiry)) }
+    return a.toString()
 }

@@ -26,6 +26,7 @@ import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.work.BackupScanner
 import com.dparadox.vaultx.work.DbBackupJob
 import com.dparadox.vaultx.work.DbBackupScheduler
+import com.dparadox.vaultx.work.restoreDbFromTelegram
 import com.dparadox.vaultx.work.Intervals
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,6 +74,27 @@ fun DelayPicker(current: String, onApply: (String) -> Unit) {
             FilledTonalButton({ onApply(custom.lowercase()) }, enabled = custom.isNotBlank() && !bad, modifier = Modifier.padding(top = 8.dp)) { Text("Set") }
         }
         Text("Now: ${Intervals.describeSeconds(current)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+    }
+}
+
+/** Part size for big files: auto, 100mb, 500mb, 1gb or a custom value like 200mb. */
+@Composable
+fun SplitPicker(current: String, onApply: (String) -> Unit) {
+    val presets = listOf("auto", "100mb", "500mb", "1gb")
+    var custom by remember(current) { mutableStateOf(if (current in presets) "" else current) }
+    val bad = custom.isNotBlank() && Intervals.parseSize(custom) == null
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { FilterChip(current == it, { onApply(it) }, label = { Text(it) }) }
+        }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                custom, { custom = it.trim() }, singleLine = true, isError = bad, modifier = Modifier.weight(1f),
+                label = { Text("Custom part size") },
+                supportingText = { Text(if (bad) "Use a number + mb or gb (at least 5mb)." else "Examples: 200mb, 1gb") }
+            )
+            FilledTonalButton({ onApply(custom.lowercase()) }, enabled = custom.isNotBlank() && !bad, modifier = Modifier.padding(top = 8.dp)) { Text("Set") }
+        }
     }
 }
 
@@ -125,6 +147,19 @@ fun DbBackupTab(sl: ServiceLocator) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton({ exporter.launch(DbBackup.fileName()) }) { Icon(Icons.Rounded.FileUpload, null); Spacer(Modifier.width(4.dp)); Text("Export") }
                 FilledTonalButton({ importer.launch(arrayOf("*/*")) }) { Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(4.dp)); Text("Import") }
+            }
+        }
+        item {
+            OutlinedButton({
+                scope.launch {
+                    busy = true
+                    val r = restoreDbFromTelegram(ctx, sl)
+                    busy = false
+                    r.onSuccess { Toast.makeText(ctx, "Restored ${it.uploads} uploaded files and ${it.history} backup records from the pinned backup", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(ctx, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                }
+            }, enabled = !busy) {
+                Icon(Icons.Rounded.Restore, null); Spacer(Modifier.width(6.dp)); Text("Restore from pinned Telegram backup")
             }
         }
         item {

@@ -47,8 +47,6 @@ val LocalVxStatus = staticCompositionLocalOf {
     VxStatus(VxPalette.Success, VxPalette.Warning, VxPalette.Danger, VxPalette.Blue, Color(0x1FFFFFFF))
 }
 
-val LocalLiquidGlass = staticCompositionLocalOf { true }
-
 private val DarkScheme = darkColorScheme(
     primary = VxPalette.BlueBright, onPrimary = Color(0xFF00163F),
     primaryContainer = Color(0xFF11306E), onPrimaryContainer = Color(0xFFD9E5FF),
@@ -123,12 +121,12 @@ private val VxShapes = Shapes(
  * Vault X always uses its own brand palette instead of wallpaper colours so the identity stays recognisable.
  */
 @Composable
-fun VaultXTheme(mode: String, liquidGlass: Boolean = true, content: @Composable () -> Unit) {
+fun VaultXTheme(mode: String, content: @Composable () -> Unit) {
     val dark = when (mode) { "dark", "amoled" -> true; "light" -> false; else -> isSystemInDarkTheme() }
     val scheme = when { mode == "amoled" -> AmoledScheme; dark -> DarkScheme; else -> LightScheme }
     val status = if (dark) VxStatus(VxPalette.Success, VxPalette.Warning, Color(0xFFFF7A7E), VxPalette.BlueBright, Color(0x14FFFFFF))
                  else VxStatus(Color(0xFF128A5E), Color(0xFFB07800), Color(0xFFC8232C), VxPalette.BlueDeep, Color(0x140D1324))
-    androidx.compose.runtime.CompositionLocalProvider(LocalVxStatus provides status, LocalLiquidGlass provides liquidGlass) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalVxStatus provides status) {
         MaterialTheme(colorScheme = scheme, typography = VxType, shapes = VxShapes, content = content)
     }
 }

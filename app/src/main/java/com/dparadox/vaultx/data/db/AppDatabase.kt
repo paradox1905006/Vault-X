@@ -6,7 +6,7 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [TrashItem::class, Favorite::class, Recent::class, TgUpload::class, QueueItem::class,
         BackupRecord::class, ShareLink::class, AccessLog::class, VaultItem::class],
-    version = 2, exportSchema = false
+    version = 3, exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun trashDao(): TrashDao

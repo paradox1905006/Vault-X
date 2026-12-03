@@ -173,7 +173,7 @@ fun LibraryScreen(key: String, nav: NavController) {
                 }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            val open: (File) -> Unit = { openFile(ctx, nav, it) }
+            val open: (File) -> Unit = { openFile(ctx, nav, it, files) }
             val folderPath = openFolder
             when {
                 folderPath != null -> FileCollection(files.filter { (it.parentFile?.path ?: "") == folderPath }, spec, loading, open)

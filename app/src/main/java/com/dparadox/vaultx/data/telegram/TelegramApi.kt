@@ -148,7 +148,21 @@ class TelegramApi(private val http: OkHttpClient, private val settings: Settings
         }
     }
 
-    override suspend fun download(fileId: String, dest: File): Result<File> = withContext(Dispatchers.IO) {
+    override suspend fun maxUploadBytes(): Long =
+        runCatching { if (conf().base == "https://api.telegram.org") 50L * 1024 * 1024 else 2000L * 1024 * 1024 }.getOrDefault(50L * 1024 * 1024)
+
+    override suspend fun pinnedDocument(): Result<RemoteFile?> = withContext(Dispatchers.IO) {
+        runCatching<RemoteFile?> {
+            val c = conf()
+            val url = "${c.base}/bot${c.token}/getChat?chat_id=${java.net.URLEncoder.encode(c.chat, "UTF-8")}"
+            val chat = call(Request.Builder().url(url).build()).getJSONObject("result")
+            val pm = chat.optJSONObject("pinned_message") ?: throw IOException("No pinned message in the chat")
+            val d = pm.optJSONObject("document") ?: throw IOException("The pinned message is not a file")
+            RemoteFile(c.chat, pm.getLong("message_id"), d.getString("file_id"), d.optString("file_name"), d.optLong("file_size"), "", pm.optLong("date") * 1000L)
+        }
+    }
+
+    override suspend fun download(fileId: String, dest: File, onProgress: ((Long) -> Unit)?): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val c = conf()
             val path = call(Request.Builder().url("${c.base}/bot${c.token}/getFile?file_id=$fileId").build())
@@ -156,7 +170,19 @@ class TelegramApi(private val http: OkHttpClient, private val settings: Settings
             dest.parentFile?.mkdirs()
             http.newCall(Request.Builder().url("${c.base}/file/bot${c.token}/$path").build()).execute().use { r ->
                 if (!r.isSuccessful) throw IOException("HTTP ${r.code} (Bot API download limit is 20 MB)")
-                r.body!!.byteStream().use { i -> dest.outputStream().use { i.copyTo(it) } }
+                r.body!!.byteStream().use { i ->
+                    dest.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = i.read(buf)
+                            if (n < 0) break
+                            o.write(buf, 0, n)
+                            done += n
+                            onProgress?.invoke(done)
+                        }
+                    }
+                }
             }
             dest
         }

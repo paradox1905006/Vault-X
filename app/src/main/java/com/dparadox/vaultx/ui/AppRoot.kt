@@ -30,10 +30,7 @@ import androidx.navigation.navArgument
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.files.FileKind
 import com.dparadox.vaultx.data.files.FileOps
-import com.dparadox.vaultx.ui.components.LiquidGlassBackground
 import com.dparadox.vaultx.ui.screens.*
-import com.dparadox.vaultx.ui.theme.LocalLiquidGlass
-import androidx.compose.ui.graphics.Color
 import java.io.File
 
 /** UI state that survives process death (Android may kill the app while it is in the background). */
@@ -87,11 +84,17 @@ fun openWithChooser(ctx: Context, f: File) {
     }
 }
 
-fun openFile(ctx: Context, nav: NavController, f: File) {
+/**
+ * @param queue the whole list the file was picked from (library "All" / folder view). Images, videos and music then
+ * continue through all of it; without it only the files of the same folder are used.
+ */
+fun openFile(ctx: Context, nav: NavController, f: File, queue: List<File>? = null) {
+    val kind = FileOps.kind(f)
+    ViewerQueue.files = if (queue != null && kind in setOf(FileKind.IMAGE, FileKind.VIDEO, FileKind.AUDIO)) queue.filter { FileOps.kind(it) == kind } else emptyList()
     if (f.extension.equals("zip", true)) { nav.navigate("zip/${Nav.enc(f.path)}"); return }
     if (FileOps.kind(f) == FileKind.AUDIO) {
         val sl = (ctx.applicationContext as VaultXApp).sl
-        val list = FileOps.siblings(f, FileKind.AUDIO)
+        val list = ViewerQueue.listFor(f.path) ?: FileOps.siblings(f, FileKind.AUDIO)
         sl.music.play(list, list.indexOfFirst { it.path == f.path }.coerceAtLeast(0))
         nav.navigate("music")
         return
@@ -138,17 +141,10 @@ fun MainScaffold(nav: NavController, main: MainViewModel) {
     )
     // A restored / out-of-range value must never reach the `when` below.
     val tab = main.tab.coerceIn(0, items.lastIndex)
-    val liquidGlass = LocalLiquidGlass.current
-    LiquidGlassBackground {
-    Scaffold(
-        containerColor = if (liquidGlass) Color.Transparent else MaterialTheme.colorScheme.background,
-        bottomBar = {
+    Scaffold(bottomBar = {
         Column {
         MiniPlayer(nav)
-        NavigationBar(
-            containerColor = if (liquidGlass) MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.76f) else MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 0.dp,
-        ) {
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
             items.forEachIndexed { i, (label, icon) ->
                 NavigationBarItem(selected = tab == i, onClick = { if (main.tab != i) main.tab = i },
                     icon = { Icon(icon, contentDescription = null) }, label = { Text(label, maxLines = 1) }, alwaysShowLabel = true,
@@ -171,6 +167,5 @@ fun MainScaffold(nav: NavController, main: MainViewModel) {
                 else -> SettingsScreen(nav)
             }
         }
-    }
     }
 }

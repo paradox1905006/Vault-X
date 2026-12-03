@@ -44,13 +44,21 @@ fun SettingsScreen(nav: NavController) {
     val scope = rememberCoroutineScope()
 
     val theme by s.theme.collectAsState("system")
-    val liquidGlass by s.liquidGlass.collectAsState(true)
     val wifi by s.wifiOnly.collectAsState(true)
     val charging by s.chargingOnly.collectAsState(false)
     val backupOn by s.backupEnabled.collectAsState(false)
     val interval by s.backupInterval.collectAsState("daily")
     val folders by s.backupFolders.collectAsState(emptySet())
     val uploadDelay by s.uploadDelay.collectAsState("off")
+    val tunnelProto by s.tunnelProtocol.collectAsState("http2")
+    val splitSize by s.splitSize.collectAsState("auto")
+    val savedDomain by s.cfDomain.collectAsState("")
+    val savedCfToken by s.cfTunnelToken.collectAsState("")
+    val savedCfApi by s.cfApiToken.collectAsState("")
+    var domainText by remember(savedDomain) { mutableStateOf(savedDomain) }
+    var cfTokenText by remember(savedCfToken) { mutableStateOf(savedCfToken) }
+    var cfApiText by remember(savedCfApi) { mutableStateOf(savedCfApi) }
+    val domainCfg = com.dparadox.vaultx.share.DomainConfig.parse(domainText, cfTokenText, cfApiText)
     val trashDays by s.trashDays.collectAsState(30)
     val lock by s.appLock.collectAsState(false)
 
@@ -92,7 +100,6 @@ fun SettingsScreen(nav: NavController) {
                     FilterChip(theme == k, { scope.launch { s.setTheme(k) } }, { Text(l) })
                 }
             }
-            SwitchRow("Liquid Glass animation", liquidGlass) { scope.launch { s.setLiquidGlass(it) } }
         }
 
         Section("Telegram") {
@@ -161,6 +168,65 @@ fun SettingsScreen(nav: NavController) {
             DelayPicker(uploadDelay) { v -> scope.launch { s.setUploadDelay(v) } }
         }
 
+        Section("Custom domain (Cloudflare)") {
+            Text(
+                "Optional. With a domain on Cloudflare, share links look like https://random.yourdomain.com and stay stable. " +
+                    "Without it, “Free temporary” links (random trycloudflare.com address) are used. You choose per link when you create it.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text("One-time setup", style = MaterialTheme.typography.labelLarge)
+            Text("1. Cloudflare dashboard → Zero Trust → Networks → Tunnels → Create a tunnel (Cloudflared). Copy the token (or the whole install command) into “Tunnel token” below. You do not need to install anything or add public hostnames; Vault X manages them.", style = MaterialTheme.typography.bodySmall)
+            Text("2. Cloudflare DNS for your domain → add a record: Type CNAME, Name *, Target = the value shown below, Proxy status ON.", style = MaterialTheme.typography.bodySmall)
+            Text("3. My Profile → API Tokens → Create Token → Custom: permission Account · Cloudflare Tunnel · Edit. Paste it into “API token”.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(domainText, { domainText = it }, label = { Text("Domain (example.com)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                cfTokenText, { cfTokenText = it }, label = { Text("Tunnel token") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                cfApiText, { cfApiText = it }, label = { Text("API token (Tunnel · Edit)") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+            )
+            if (domainCfg != null) {
+                Text("DNS record to add: CNAME  *  →  ${domainCfg.cnameTarget}  (proxied)", style = MaterialTheme.typography.bodySmall)
+            } else if (domainText.isNotBlank() || cfTokenText.isNotBlank()) {
+                Text("Fill in a valid domain, the tunnel token and the API token.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({
+                    scope.launch {
+                        s.setCfDomain(com.dparadox.vaultx.share.DomainConfig.cleanDomain(domainText))
+                        s.setCfTunnelToken(com.dparadox.vaultx.share.DomainConfig.extractToken(cfTokenText) ?: cfTokenText)
+                        s.setCfApiToken(cfApiText)
+                        Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Save") }
+                OutlinedButton({
+                    val cfg = domainCfg
+                    if (cfg == null) { Toast.makeText(ctx, "Fill in the domain and both tokens first", Toast.LENGTH_LONG).show() }
+                    else scope.launch {
+                        val r = runCatching { com.dparadox.vaultx.share.CloudflareApi.tunnelInfo(okhttp3.OkHttpClient(), cfg) }
+                        Toast.makeText(ctx, r.fold({ "Tunnel found: $it" }, { "Check failed: ${it.message}" }), Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Test") }
+                if (savedDomain.isNotBlank()) {
+                    TextButton({
+                        scope.launch { s.setCfDomain(""); s.setCfTunnelToken(""); s.setCfApiToken("") }
+                    }) { Text("Remove") }
+                }
+            }
+        }
+
+        Section("Big files (split into parts)") {
+            Text(
+                "A file bigger than one Telegram message can carry (50 MB with the normal Bot API, about 2 GB with TDLib or your own Bot API server) is cut into parts " +
+                    "named name.part001of012 and uploaded one by one. If the upload stops, it continues with the next part. Restore joins the parts again. " +
+                    "“auto” uses the largest part possible; smaller parts resume in smaller steps.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            SplitPicker(splitSize) { v -> scope.launch { s.setSplitSize(v) } }
+        }
+
         Section("Auto backup → Telegram") {
             SwitchRow("Enable scheduled backup", backupOn) { scope.launch { s.setBackupEnabled(it); reschedule() } }
             SwitchRow("Wi-Fi only (uploads and backups)", wifi) { scope.launch { s.setWifiOnly(it); reschedule() } }
@@ -185,6 +251,16 @@ fun SettingsScreen(nav: NavController) {
         }
 
         Section("Share / Cloudflare") {
+            Text("Tunnel protocol", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("http2", "quic", "auto").forEach { pr ->
+                    FilterChip(tunnelProto == pr, { scope.launch { s.setTunnelProtocol(pr) } }, label = { Text(pr) })
+                }
+            }
+            Text(
+                "http2 is the safe default. quic is often faster and steadier on mobile networks; if new links stop opening, switch back to http2. Applies to links created after the change.",
+                style = MaterialTheme.typography.bodySmall
+            )
             OutlinedTextField(cf, { cf = it }, label = { Text("cloudflared path (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 supportingText = { Text("Leave empty to use the binary bundled as libcloudflared.so (see README).") })
             OutlinedButton({ scope.launch { s.setCfPath(cf); Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show() } }) { Text("Save") }

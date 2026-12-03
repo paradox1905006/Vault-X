@@ -1,5 +1,6 @@
 package com.dparadox.vaultx.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -31,7 +32,11 @@ data class QueueItem(
     val error: String? = null, val priority: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     /** Set for items queued by the scheduled backup: after upload a BackupRecord with this fingerprint is stored. */
-    val fp: String? = null
+    val fp: String? = null,
+    /** Big files are uploaded in parts: how many parts are already in Telegram (upload continues from here). */
+    @ColumnInfo(defaultValue = "0") val partsDone: Int = 0,
+    /** Part size in bytes that was chosen when the first part was sent (0 = not split). */
+    @ColumnInfo(defaultValue = "0") val partSize: Long = 0L
 )
 
 @Entity(tableName = "backup_history")

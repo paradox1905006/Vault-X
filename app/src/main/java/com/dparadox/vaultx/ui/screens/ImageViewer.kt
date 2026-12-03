@@ -50,6 +50,7 @@ import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.db.Favorite
 import com.dparadox.vaultx.data.files.FileKind
 import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.ui.ViewerQueue
 import com.dparadox.vaultx.ui.externalOpen
 import com.dparadox.vaultx.work.Uploads
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,7 @@ fun ImageScreen(path: String, nav: NavController) {
     val view = LocalView.current
     val sl = remember { (ctx.applicationContext as VaultXApp).sl }
     val scope = rememberCoroutineScope()
-    val files = remember(path) { mutableStateListOf<File>().also { it.addAll(FileOps.siblings(File(path), FileKind.IMAGE)) } }
+    val files = remember(path) { mutableStateListOf<File>().also { it.addAll(ViewerQueue.listFor(path) ?: FileOps.siblings(File(path), FileKind.IMAGE)) } }
     val start = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
     val pager = rememberPagerState(initialPage = start) { files.size }
     val rotations = remember { mutableStateMapOf<String, Int>() }

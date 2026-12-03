@@ -9,3 +9,11 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE upload_queue ADD COLUMN fp TEXT")
     }
 }
+
+/** v2 -> v3: resumable uploads of big files that are split into parts. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE upload_queue ADD COLUMN partsDone INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE upload_queue ADD COLUMN partSize INTEGER NOT NULL DEFAULT 0")
+    }
+}

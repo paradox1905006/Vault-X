@@ -57,8 +57,7 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             val mode by sl.settings.theme.collectAsState("system")
-            val liquidGlass by sl.settings.liquidGlass.collectAsState(true)
-            VaultXTheme(mode, liquidGlass) {
+            VaultXTheme(mode) {
                 Surface(Modifier.fillMaxSize()) {
                     val accepted by sl.settings.termsAccepted.collectAsState(null)
                     val scope = rememberCoroutineScope()

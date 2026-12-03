@@ -26,7 +26,12 @@ interface TgBackend {
     suspend fun listRemote(): Result<List<RemoteFile>>
     suspend fun pinMessage(chatId: String, messageId: Long): Result<Unit>
     suspend fun unpinMessage(chatId: String, messageId: Long): Result<Unit>
-    suspend fun download(fileId: String, dest: File): Result<File>
+    /** [onProgress] receives the number of bytes of this file downloaded so far (background threads). */
+    suspend fun download(fileId: String, dest: File, onProgress: ((Long) -> Unit)? = null): Result<File>
+    /** Largest file one message can carry; bigger files are split into parts. */
+    suspend fun maxUploadBytes(): Long
+    /** The pinned document of the destination chat (the newest database backup), or null. */
+    suspend fun pinnedDocument(): Result<RemoteFile?>
     suspend fun listChats(): Result<List<ChatInfo>>
     suspend fun createChat(title: String, channel: Boolean): Result<ChatInfo>
     /** Edit the caption of a message that was uploaded earlier. */
@@ -45,7 +50,9 @@ class TgRouter(private val bot: TelegramApi, private val td: TdlibClient, privat
     override suspend fun listRemote() = b().listRemote()
     override suspend fun pinMessage(chatId: String, messageId: Long) = b().pinMessage(chatId, messageId)
     override suspend fun unpinMessage(chatId: String, messageId: Long) = b().unpinMessage(chatId, messageId)
-    override suspend fun download(fileId: String, dest: File) = b().download(fileId, dest)
+    override suspend fun download(fileId: String, dest: File, onProgress: ((Long) -> Unit)?) = b().download(fileId, dest, onProgress)
+    override suspend fun maxUploadBytes() = b().maxUploadBytes()
+    override suspend fun pinnedDocument() = b().pinnedDocument()
     override suspend fun listChats() = b().listChats()
     override suspend fun createChat(title: String, channel: Boolean) = b().createChat(title, channel)
     override suspend fun editCaption(chatId: String, messageId: Long, caption: String) = b().editCaption(chatId, messageId, caption)

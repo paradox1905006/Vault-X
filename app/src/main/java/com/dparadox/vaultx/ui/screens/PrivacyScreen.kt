@@ -23,7 +23,7 @@ private val privacySections: List<Pair<String, String>> = listOf(
         "Telegram processes them under Telegram's terms and privacy policy. " +
         "When you create a share link, the selected files are served from your phone through a tunnel service (for example Cloudflare, or an SSH tunnel provider). " +
         "Anyone who has the link can open those files until you stop sharing. " +
-        "If you connect Google Drive, Vault X talks directly to Google with your own OAuth client; the tokens are stored encrypted on this phone. " +
+        "If you connect Google Drive, Vault X talks directly to Google with your own OAuth client; the tokens are stored encrypted on this phone. If you set up your own domain, Vault X calls the Cloudflare API with your API token to publish and remove the link addresses. " +
         "The FTP server (off by default) makes your files reachable on your local network with the username and password you set, and is not encrypted.",
     "What is stored on your device" to
         "Settings, the Telegram bot token / session, the upload queue and history, favorites, recycle bin entries and vault entries are stored in the app's private storage. " +

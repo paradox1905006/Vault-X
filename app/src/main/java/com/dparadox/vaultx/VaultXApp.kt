@@ -11,6 +11,7 @@ import coil.decode.VideoFrameDecoder
 import com.dparadox.vaultx.data.Settings
 import com.dparadox.vaultx.data.db.AppDatabase
 import com.dparadox.vaultx.data.db.MIGRATION_1_2
+import com.dparadox.vaultx.data.db.MIGRATION_2_3
 import com.dparadox.vaultx.data.files.TrashRepo
 import com.dparadox.vaultx.data.telegram.TdlibClient
 import com.dparadox.vaultx.data.telegram.TelegramApi
@@ -30,10 +31,12 @@ import java.util.concurrent.TimeUnit
 class ServiceLocator(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db: AppDatabase = Room.databaseBuilder(app, AppDatabase::class.java, "vaultx.db")
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .fallbackToDestructiveMigration().build()
     /** Live upload progress (speed, time left) for the Cloud dashboard and the notification. */
     val transfers = TransferTracker()
+    /** Same for restores (downloads from Telegram). */
+    val restores = TransferTracker()
     val settings = Settings(app)
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)

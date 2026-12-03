@@ -88,6 +88,16 @@ object Intervals {
         return if (v > 86_400L) null else v
     }
 
+    /** "auto" → null; "100mb", "500 MB", "1gb" → bytes (at least 5 MB). Anything else → null too. */
+    fun parseSize(text: String): Long? {
+        val t = text.trim().lowercase()
+        if (t.isEmpty() || t == "auto") return null
+        val m = Regex("^(\\d{1,5})\\s*(mb|gb)$").matchEntire(t) ?: return null
+        val n = m.groupValues[1].toLongOrNull() ?: return null
+        val v = n * (if (m.groupValues[2] == "gb") 1024L * 1024 * 1024 else 1024L * 1024)
+        return if (v < 5L * 1024 * 1024) null else v
+    }
+
     fun describeSeconds(text: String): String {
         val s = parseSeconds(text) ?: return "invalid"
         return when {
@@ -214,6 +224,38 @@ object UploadEngine {
         }
     }
 
+    /** Uploads a big file part by part. The number of finished parts is saved, so a later run continues where this one stopped. */
+    private suspend fun uploadParts(
+        ctx: Context, sl: ServiceLocator, tracker: TransferTracker, q: QueueItem, f: File, size: Long, partSize: Long
+    ): kotlin.Result<Unit> {
+        val total = FileParts.count(size, partSize)
+        var done = if (q.partsDone > 0 && q.partSize == partSize) minOf(q.partsDone, total) else 0
+        val dir = File(ctx.cacheDir, "split").apply { mkdirs() }
+        if (dir.usableSpace < partSize + 64L * 1024 * 1024) {
+            return kotlin.Result.failure(IOException("Not enough free space to cut a ${FileOps.formatSize(partSize)} part"))
+        }
+        tracker.progress(done.toLong() * partSize)
+        while (done < total) {
+            val offset = done.toLong() * partSize
+            val len = minOf(partSize, size - offset)
+            val partName = FileParts.name(f.name, done + 1, total)
+            val part = File(dir, partName)
+            try {
+                withContext(Dispatchers.IO) { FileParts.cut(f, offset, len, part) }
+                val caption = if (q.relPath.isBlank()) partName else q.relPath + "/" + partName
+                val s = sl.telegram.sendDocument(part, caption) { sent -> tracker.progress(offset + sent) }
+                    .getOrElse { return kotlin.Result.failure(it) }
+                sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
+                    fileName = partName, fileSize = len, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
+                done++
+                sl.db.queueDao().setParts(q.id, done, partSize)
+            } finally {
+                part.delete()
+            }
+        }
+        return kotlin.Result.success(Unit)
+    }
+
     private fun floodSeconds(msg: String?): Long =
         Regex("(?:retry after|flood_wait_)\\s*(\\d+)", RegexOption.IGNORE_CASE).find(msg.orEmpty())?.groupValues?.get(1)?.toLongOrNull() ?: 0L
 
@@ -258,11 +300,21 @@ object UploadEngine {
                 tracker.startFile(q.id, f.name, size)
                 val caption = if (q.relPath.isBlank()) f.name else q.relPath + "/" + f.name
                 var flood = 0L
-                val r = sl.telegram.sendDocument(f, caption) { sent -> tracker.progress(sent) }
-                r.onSuccess { s ->
+                // Files bigger than one message can carry are cut into parts (part size from settings, "auto" = the limit).
+                val limit = sl.telegram.maxUploadBytes() - 1_048_576L
+                val pref = Intervals.parseSize(sl.settings.splitSize.first())
+                val partSize = if (q.partsDone > 0 && q.partSize > 0) q.partSize
+                else (if (pref != null) minOf(pref, limit) else limit).coerceAtLeast(5L * 1024 * 1024)
+                val r: kotlin.Result<Unit> = if (size <= partSize) {
+                    sl.telegram.sendDocument(f, caption) { sent -> tracker.progress(sent) }.map { s ->
+                        sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
+                            fileName = f.name, fileSize = size, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
+                    }
+                } else {
+                    uploadParts(ctx, sl, tracker, q, f, size, partSize)
+                }
+                r.onSuccess {
                     val now = System.currentTimeMillis()
-                    sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
-                        fileName = f.name, fileSize = size, folderPath = q.relPath, uploadedAt = now))
                     if (q.fp != null) sl.db.backupDao().insert(BackupRecord(q.fp, f.absolutePath, size, now))
                     dao.setStatus(q.id, "DONE")
                     tracker.finishFile(size, true)
@@ -426,6 +478,21 @@ object DbBackupJob {
         } finally {
             file.delete()
         }
+    }
+}
+
+/** Brings the upload database back after a reinstall: downloads the pinned backup of the chat and imports it. */
+suspend fun restoreDbFromTelegram(ctx: Context, sl: ServiceLocator): kotlin.Result<com.dparadox.vaultx.data.db.DbBackup.ImportResult> {
+    val doc = sl.telegram.pinnedDocument().getOrElse { return kotlin.Result.failure(it) }
+        ?: return kotlin.Result.failure(IOException("No pinned database backup in the chat"))
+    val tmp = File(ctx.cacheDir, "db_restore.json")
+    try {
+        sl.telegram.download(doc.fileId, tmp).getOrElse { return kotlin.Result.failure(it) }
+        return runCatching {
+            withContext(Dispatchers.IO) { tmp.inputStream().use { com.dparadox.vaultx.data.db.DbBackup.import(sl, it) } }
+        }
+    } finally {
+        tmp.delete()
     }
 }
 

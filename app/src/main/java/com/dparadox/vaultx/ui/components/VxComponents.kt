@@ -47,7 +47,8 @@ fun VxSectionLabel(text: String, modifier: Modifier = Modifier, trailing: @Compo
 fun VxCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, padding: Dp = VxSpace.lg, content: @Composable ColumnScope.() -> Unit) {
     val shape = MaterialTheme.shapes.large
     Column(
-        modifier.liquidGlassSurface(shape)
+        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(padding),
         content = content

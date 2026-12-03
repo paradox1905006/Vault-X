@@ -5,6 +5,8 @@ package com.dparadox.vaultx.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -14,6 +16,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,7 +40,14 @@ import java.io.File
 fun NewLinkScreen(nav: NavController, main: MainViewModel) {
     val ctx = LocalContext.current
     val sl = remember { (ctx.applicationContext as VaultXApp).sl }
-    var tunnel by remember { mutableStateOf(true) }
+    val domainText by sl.settings.cfDomain.collectAsState("")
+    val domainToken by sl.settings.cfTunnelToken.collectAsState("")
+    val domainApi by sl.settings.cfApiToken.collectAsState("")
+    val domainReady = domainText.isNotBlank() && domainToken.isNotBlank() && domainApi.isNotBlank()
+    var picked by rememberSaveable { mutableStateOf("") }
+    // "My domain" is the default when it is set up, otherwise the free temporary link.
+    val mode = picked.ifEmpty { if (domainReady) "domain" else "quick" }
+    val tunnel = mode != "local"
     var user by remember { mutableStateOf("") }
     var pw by remember { mutableStateOf("") }
     var minutes by remember { mutableIntStateOf(30) }
@@ -68,15 +78,23 @@ fun NewLinkScreen(nav: NavController, main: MainViewModel) {
             navigationIcon = { IconButton({ if (!up()) nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") } })
 
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(tunnel, { tunnel = it })
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Public tunnel", style = MaterialTheme.typography.titleSmall)
-                    Text(if (tunnel) "Anyone with the link can open it from the internet" else "Only devices on your Wi-Fi",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-                }
+            Text("Link type", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(mode == "domain", {
+                    if (domainReady) picked = "domain"
+                    else Toast.makeText(ctx, "Set up your domain in Settings → Custom domain first", Toast.LENGTH_LONG).show()
+                }, label = { Text("My domain") })
+                FilterChip(mode == "quick", { picked = "quick" }, label = { Text("Free temporary") })
+                FilterChip(mode == "local", { picked = "local" }, label = { Text("Local only") })
             }
+            Text(
+                when (mode) {
+                    "domain" -> "Public link on your own domain (https://random.${domainText.ifBlank { "yourdomain.com" }}). Anyone with the link can open it."
+                    "quick" -> "Public link on a free trycloudflare.com address that changes every time. Anyone with the link can open it."
+                    else -> "Only devices on your Wi-Fi"
+                },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(user, { user = it }, label = { Text("Username (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
                 OutlinedTextField(pw, { pw = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.weight(1f),
@@ -138,10 +156,10 @@ fun NewLinkScreen(nav: NavController, main: MainViewModel) {
                     val m = custom.toIntOrNull()?.coerceIn(1, 10080) ?: minutes
                     val pass = pw.ifBlank { null }
                     val uname = user.ifBlank { null }
-                    val useTunnel = tunnel
+                    val linkMode = mode
                     main.shareDraft = null; main.tab = 2
                     sl.scope.launch {
-                        sl.share.create(list, uname, pass, m, useTunnel).onFailure { e ->
+                        sl.share.create(list, uname, pass, m, linkMode).onFailure { e ->
                             withContext(Dispatchers.Main) { Toast.makeText(ctx, e.message ?: "Failed", Toast.LENGTH_LONG).show() }
                         }
                     }

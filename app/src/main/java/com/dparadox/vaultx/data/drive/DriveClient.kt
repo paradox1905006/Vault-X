@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import com.dparadox.vaultx.data.GdAccount
 import com.dparadox.vaultx.data.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,11 @@ private class DriveBody(private val file: File, private val type: String, privat
     }
 }
 
+/** Storage of the signed-in account in bytes. [limit] is 0 when the plan is unlimited. */
+data class DriveStorage(val used: Long, val limit: Long, val trash: Long)
+
+private class Tokens(val refresh: String, val access: String, val expiry: Long)
+
 /**
  * Google Drive over the REST API. Sign-in uses the system browser and a loopback redirect (http://127.0.0.1:port),
  * so it works without Google Play services. You bring your own OAuth client of type "Desktop app".
@@ -78,7 +84,13 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
     private val _status = MutableStateFlow("")
     @Volatile private var pending: ServerSocket? = null
 
-    suspend fun signedIn(): Boolean = settings.gdRefresh.first().isNotEmpty()
+    suspend fun signedIn(): Boolean = settings.gdAccounts.first().isNotEmpty()
+
+    private suspend fun active(): GdAccount {
+        val all = settings.gdAccounts.first()
+        val email = settings.gdActive.first()
+        return all.firstOrNull { it.email == email } ?: all.firstOrNull() ?: throw IOException("Not signed in to Google Drive")
+    }
 
     // ---------------------------------------------------------------- sign in / out
 
@@ -114,7 +126,7 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
                 .addQueryParameter("code_challenge_method", "S256")
                 .addQueryParameter("state", state)
                 .addQueryParameter("access_type", "offline")
-                .addQueryParameter("prompt", "consent")
+                .addQueryParameter("prompt", "select_account consent")
                 .build().toString()
             _status.value = "Waiting for Google sign-in in your browser…"
             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -134,7 +146,12 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
                         if (q.getQueryParameter("state") != state) { respond(s, 400, page(false, "State mismatch, please try again.")); throw IOException("Sign-in state mismatch") }
                         if (err != null) { respond(s, 200, page(false, "Google said: $err")); throw IOException("Google: $err") }
                         _status.value = "Finishing sign-in…"
-                        val result = runCatching { exchange(clientId, secret, code!!, verifier, redirect) }
+                        val result = runCatching {
+                            val t = exchange(clientId, secret, code!!, verifier, redirect)
+                            val email = withContext(Dispatchers.IO) { emailOf(t.access) }.ifBlank { "account-${System.currentTimeMillis() % 100000}" }
+                            settings.upsertGdAccount(GdAccount(email, t.refresh, t.access, t.expiry))
+                            settings.setGdActive(email)
+                        }
                         if (result.isFailure) {
                             respond(s, 200, page(false, result.exceptionOrNull()?.message ?: "Sign-in failed"))
                             throw result.exceptionOrNull()!!
@@ -151,7 +168,6 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
                 runCatching { server.close() }
                 pending = null
             }
-            runCatching { settings.setGdEmail(about()) }
             _status.value = ""
         }.onFailure { _status.value = "Sign-in failed: ${it.message}" }
     }
@@ -168,14 +184,22 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
             (if (ok) "<p><a href='vaultx://drive' style='font-size:20px'>Open Vault X</a></p><script>setTimeout(function(){location.href='vaultx://drive'},600)</script>" else "") +
             "</body></html>"
 
-    private suspend fun exchange(clientId: String, secret: String, code: String, verifier: String, redirect: String) {
+    private fun emailOf(access: String): String {
+        val url = "$API/about".toHttpUrl().newBuilder().addQueryParameter("fields", "user(emailAddress)").build()
+        http.newCall(Request.Builder().url(url).header("Authorization", "Bearer $access").build()).execute().use { r ->
+            if (!r.isSuccessful) return ""
+            return JSONObject(r.body?.string().orEmpty()).optJSONObject("user")?.optString("emailAddress").orEmpty()
+        }
+    }
+
+    private fun exchange(clientId: String, secret: String, code: String, verifier: String, redirect: String): Tokens {
         val body = FormBody.Builder().add("client_id", clientId).add("client_secret", secret).add("code", code)
             .add("code_verifier", verifier).add("redirect_uri", redirect).add("grant_type", "authorization_code").build()
         val j = tokenCall(body)
         val refresh = j.optString("refresh_token")
         if (refresh.isEmpty()) throw IOException("Google did not return a refresh token. Remove Vault X in myaccount.google.com/permissions and sign in again.")
         val exp = System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000
-        settings.setGdTokens(refresh, j.getString("access_token"), exp)
+        return Tokens(refresh, j.getString("access_token"), exp)
     }
 
     private fun tokenCall(body: FormBody): JSONObject {
@@ -187,26 +211,28 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
         }
     }
 
-    suspend fun signOut() = withContext(Dispatchers.IO) {
-        val refresh = settings.gdRefresh.first()
-        if (refresh.isNotEmpty()) runCatching {
-            http.newCall(Request.Builder().url("https://oauth2.googleapis.com/revoke").post(FormBody.Builder().add("token", refresh).build()).build()).execute().close()
+    /** Signs one account out (default: the active one) and switches to another signed-in account if there is one. */
+    suspend fun signOut(email: String? = null) = withContext(Dispatchers.IO) {
+        val all = settings.gdAccounts.first()
+        val target = (if (email == null) active() else all.firstOrNull { it.email == email }) ?: return@withContext
+        runCatching {
+            http.newCall(Request.Builder().url("https://oauth2.googleapis.com/revoke").post(FormBody.Builder().add("token", target.refresh).build()).build()).execute().close()
         }
-        settings.setGdTokens("", "", 0L)
-        settings.setGdEmail("")
+        settings.removeGdAccount(target.email)
+        if (settings.gdActive.first() == target.email) settings.setGdActive(all.firstOrNull { it.email != target.email }?.email.orEmpty())
     }
 
+    suspend fun switchTo(email: String) = settings.setGdActive(email)
+
     private suspend fun token(force: Boolean = false): String = tokenLock.withLock {
+        val acc = active()
         val now = System.currentTimeMillis()
-        val access = settings.gdAccess.first()
-        if (!force && access.isNotEmpty() && settings.gdExpiry.first() - 60_000L > now) return@withLock access
-        val refresh = settings.gdRefresh.first()
-        if (refresh.isEmpty()) throw IOException("Not signed in to Google Drive")
+        if (!force && acc.access.isNotEmpty() && acc.expiry - 60_000L > now) return@withLock acc.access
         val body = FormBody.Builder().add("client_id", settings.gdClientId.first()).add("client_secret", settings.gdSecret.first())
-            .add("refresh_token", refresh).add("grant_type", "refresh_token").build()
+            .add("refresh_token", acc.refresh).add("grant_type", "refresh_token").build()
         val j = withContext(Dispatchers.IO) { tokenCall(body) }
         val a = j.getString("access_token")
-        settings.setGdTokens(null, a, now + j.optLong("expires_in", 3600) * 1000)
+        settings.updateGdAccess(acc.email, a, now + j.optLong("expires_in", 3600) * 1000)
         a
     }
 
@@ -248,11 +274,15 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
 
     /** Files and folders inside [parent] ("root" = My Drive), or every file whose name contains [search]. */
     suspend fun list(parent: String, search: String? = null): List<DriveFile> {
+        val q = if (search != null) "name contains '${search.replace("\\", "\\\\").replace("'", "\\'")}' and trashed=false"
+        else "'$parent' in parents and trashed=false"
+        return listQ(q)
+    }
+
+    private suspend fun listQ(q: String): List<DriveFile> {
         val out = ArrayList<DriveFile>()
         var page: String? = null
         do {
-            val q = if (search != null) "name contains '${search.replace("\\", "\\\\").replace("'", "\\'")}' and trashed=false"
-            else "'$parent' in parents and trashed=false"
             val b = "$API/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", q)
                 .addQueryParameter("fields", "nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)")
@@ -266,6 +296,38 @@ class DriveClient(private val http: OkHttpClient, private val settings: Settings
             page = j.optString("nextPageToken").ifEmpty { null }
         } while (page != null)
         return out
+    }
+
+    /** Used / total space of the active account (shared with Gmail and Google Photos) and how much of it is trash. */
+    suspend fun storage(): DriveStorage {
+        val url = "$API/about".toHttpUrl().newBuilder().addQueryParameter("fields", "storageQuota(limit,usage,usageInDriveTrash)").build()
+        return api({ t -> authed(url, t).build() }) { r ->
+            val q = JSONObject(r.body!!.string()).optJSONObject("storageQuota")
+            DriveStorage(
+                used = q?.optString("usage")?.toLongOrNull() ?: 0L,
+                limit = q?.optString("limit")?.toLongOrNull() ?: 0L,
+                trash = q?.optString("usageInDriveTrash")?.toLongOrNull() ?: 0L
+            )
+        }
+    }
+
+    /** Everything in the Drive trash. */
+    suspend fun listTrash(): List<DriveFile> = listQ("trashed=true")
+
+    suspend fun restore(id: String) {
+        val url = "$API/files/$id".toHttpUrl().newBuilder().addQueryParameter("fields", "id").build()
+        api({ t -> authed(url, t).patch(json(JSONObject().put("trashed", false))).build() }) { r -> r.body?.string() }
+    }
+
+    suspend fun deleteForever(id: String) {
+        val url = "$API/files/$id".toHttpUrl()
+        api({ t -> authed(url, t).delete().build() }) { r -> r.body?.string() }
+    }
+
+    /** Permanently deletes everything in the trash. */
+    suspend fun emptyTrash() {
+        val url = "$API/files/trash".toHttpUrl()
+        api({ t -> authed(url, t).delete().build() }) { r -> r.body?.string() }
     }
 
     private fun exportMime(m: String) = when (m) {

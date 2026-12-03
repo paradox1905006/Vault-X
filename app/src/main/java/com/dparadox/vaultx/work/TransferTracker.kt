@@ -97,6 +97,48 @@ class TransferTracker {
         lastBytes = doneBefore
     }
 
+    // ---- parallel mode (restore: several files at the same time) ----
+
+    private var aggregate = 0L
+
+    @Synchronized
+    fun beginAggregate(label: String, files: Int, bytes: Long) {
+        begin(label, files, bytes)
+        aggregate = 0L
+    }
+
+    /** Adds [delta] downloaded bytes (from any of the parallel downloads). */
+    @Synchronized
+    fun addBytes(delta: Long) {
+        val s = _state.value
+        if (!s.active || delta <= 0L) return
+        aggregate += delta
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPublish < 250 && aggregate < s.bytesTotal) return
+        lastPublish = now
+        val dt = now - lastMark
+        if (dt >= 700) {
+            val inst = (aggregate - lastBytes).coerceAtLeast(0L) * 1000.0 / dt
+            speed = if (speed <= 0.0) inst else speed * 0.6 + inst * 0.4
+            lastMark = now; lastBytes = aggregate
+        }
+        val bps = speed.toLong()
+        val remaining = (s.bytesTotal - aggregate).coerceAtLeast(0L)
+        _state.value = s.copy(bytesDone = aggregate, speedBps = bps, etaSec = if (bps > 0) remaining / bps else -1L)
+    }
+
+    @Synchronized
+    fun nameNow(name: String) {
+        val s = _state.value
+        if (s.active) _state.value = s.copy(fileName = name)
+    }
+
+    @Synchronized
+    fun unitDone() {
+        val s = _state.value
+        if (s.active) _state.value = s.copy(filesDone = minOf(s.filesDone + 1, s.filesTotal))
+    }
+
     @Synchronized
     fun setWait(sec: Long) {
         val s = _state.value

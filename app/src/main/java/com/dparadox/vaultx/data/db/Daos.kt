@@ -45,6 +45,7 @@ interface QueueDao {
     @Query("UPDATE upload_queue SET status = 'PENDING' WHERE status = 'UPLOADING'") suspend fun resetStuck()
     @Query("SELECT * FROM upload_queue WHERE id = :id") suspend fun byId(id: Long): QueueItem?
     @Query("UPDATE upload_queue SET status = :status WHERE id = :id") suspend fun setStatus(id: Long, status: String)
+    @Query("UPDATE upload_queue SET partsDone = :done, partSize = :size WHERE id = :id") suspend fun setParts(id: Long, done: Int, size: Long)
     @Query("SELECT * FROM upload_queue WHERE status IN ('PENDING','UPLOADING')") suspend fun active(): List<QueueItem>
     @Query("SELECT * FROM upload_queue WHERE status != 'DONE' ORDER BY id ASC") suspend fun notDone(): List<QueueItem>
     @Query("SELECT COUNT(*) FROM upload_queue WHERE fp = :fp AND status != 'DONE'") suspend fun queuedFp(fp: String): Int

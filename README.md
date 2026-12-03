@@ -116,4 +116,18 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 - Tunnel console: now shows status (tunnel program, active links, public URL) and the log. The share-files option is gone from it; the old controls are behind "Diagnostic tools".
 - Cloud tab: Google Drive and FTP server buttons under the upload destination (they are also in Tools).
 
-Inspired by Cx File Explorer & TeleDrive, but built from scratch
+## v0.1.6 changes (share links)
+- The embedded server no longer closes a connection after 45 s without traffic (Ktor CIO default); slow downloads used to be cut and showed "paused".
+- cloudflared is supervised: if it exits after it was working, it is restarted with back-off and the new address is shown (and logged as TUNNEL_RESTARTED). Link status shows "tunnel reconnecting…" while cloudflared retries.
+- Link status now says which tunnel is used: "active · Cloudflare" or "active · SSH tunnel (slower)".
+- Settings → Share / Cloudflare: tunnel protocol http2 (default), quic or auto.
+
+## v0.1.7 changes
+- Images / Videos / Audio libraries: opening an item uses the whole library list as the swipe queue, so swiping continues into the next folder's items (gallery style). Browsing inside Files still uses the files of that folder.
+- Google Drive: several Google accounts (account menu in the top bar: switch, add another, sign out), storage used / free (shared with Gmail and Photos), Trash view with Restore, Delete forever and Empty trash. Accounts from earlier versions are kept.
+
+## v0.1.8 changes
+- Big files: a file larger than one Telegram message can carry (50 MB Bot API, ~2 GB TDLib / own Bot API server) is uploaded in parts (name.part001of012). The number of finished parts is stored (database v3), so a stopped upload continues with the next part. Settings → Big files sets the part size (auto, 100mb, 500mb, 1gb, custom).
+- Restore: runs as a foreground service (works with the app closed), 4 files at a time, joins the parts of big files, skips files that are already restored. Progress, speed, time left and Cancel in the notification panel and at the top of Cloud. Backups and uploads already showed the same in notification + Cloud.
+- Backup safety: Cloud → DB → "Restore from pinned Telegram backup" brings the upload list back after a reinstall; files deleted through the FTP server go to the Vault X recycle bin.
+- Custom domain: Settings → Custom domain (Cloudflare). Needs a Cloudflare tunnel token, a wildcard DNS record (CNAME * → <tunnel id>.cfargotunnel.com) and an API token with Account · Cloudflare Tunnel · Edit. Each link then gets https://random.yourdomain.com (ingress is pushed through the API, one cloudflared process serves all links). New link → Link type: My domain / Free temporary / Local only.

@@ -12,6 +12,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
@@ -33,6 +38,32 @@ class ShareManager(
     private val loginHtml by lazy { app.assets.open("login.html").bufferedReader().use { it.readText() } }
     val ssh = SshTunnel(scope, File(app.filesDir, "ssh"))
 
+    // ---- your own domain (Cloudflare named tunnel) ----
+    private val cfHttp = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
+    private val domainHosts = ConcurrentHashMap<String, String>() // link id -> hostname
+    private val cfLock = Mutex()
+    @Volatile private var namedRunning = false
+    private val NAMED = "named-domain"
+
+    private suspend fun domainConfig(): DomainConfig? =
+        DomainConfig.parse(settings.cfDomain.first(), settings.cfTunnelToken.first(), settings.cfApiToken.first())
+
+    /** Tells Cloudflare which hostname goes to which local port (all active domain links). */
+    private suspend fun pushIngress(cfg: DomainConfig) = cfLock.withLock {
+        val rules = domainHosts.entries.mapNotNull { (id, host) -> states[id]?.let { host to it.port } }
+        CloudflareApi.putIngress(cfHttp, cfg, rules)
+    }
+
+    private fun setDomainStatus(text: String) { domainHosts.keys.forEach { states[it]?.status = text } }
+
+    private fun releaseDomain(id: String) {
+        if (domainHosts.remove(id) == null) return
+        scope.launch {
+            runCatching { domainConfig()?.let { pushIngress(it) } }
+            if (domainHosts.isEmpty() && namedRunning) { tunnel.stop(NAMED); namedRunning = false }
+        }
+    }
+
     data class LinkUi(
         val id: String, val name: String, val localUrl: String, val tunnelUrl: String?,
         val expiresAt: Long, val paused: Boolean, val traffic: Long, val failed: Int,
@@ -52,7 +83,8 @@ class ShareManager(
         }
     }
 
-    suspend fun create(paths: List<String>, username: String?, password: String?, minutes: Int, useTunnel: Boolean): Result<String> =
+    /** @param mode "local" (Wi-Fi only), "quick" (free temporary trycloudflare link) or "domain" (your own domain) */
+    suspend fun create(paths: List<String>, username: String?, password: String?, minutes: Int, mode: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val roots = paths.map { File(it) }.filter { it.exists() }.distinctBy { it.name }
@@ -66,24 +98,65 @@ class ShareManager(
                 states[id] = s
                 ShareService.sync(app, true)
                 db.shareDao().insert(ShareLink(id, roots.joinToString { it.name }, s.password != null, s.expiresAt, true, System.currentTimeMillis()))
-                if (useTunnel) {
+                if (mode == "domain") {
+                    s.status = "connecting your domain…"
+                    try {
+                        val cfg = domainConfig() ?: throw IOException("Set up your domain in Settings → Custom domain first")
+                        val host = UUID.randomUUID().toString().replace("-", "").take(12) + "." + cfg.domain
+                        domainHosts[id] = host
+                        pushIngress(cfg)
+                        if (!namedRunning) {
+                            namedRunning = true
+                            val d = tunnel.startNamed(NAMED, cfg.tunnelToken, settings.cfPath.first(), settings.tunnelProtocol.first(), scope) { st ->
+                                setDomainStatus(when (st) {
+                                    "active" -> "active · your domain"
+                                    "reconnecting" -> "tunnel reconnecting…"
+                                    else -> "tunnel restarting…"
+                                })
+                            }
+                            try { withTimeout(30_000) { d.await() } } catch (e: Exception) { tunnel.stop(NAMED); namedRunning = false; throw e }
+                        }
+                        s.tunnelUrl = "https://$host"
+                        s.status = "active · your domain"
+                    } catch (e: Exception) {
+                        releaseDomain(id)
+                        s.status = "local only: domain: ${e.message}"
+                    }
+                } else if (mode == "quick") {
                     s.status = "opening tunnel…"
                     var url: String? = null
                     var err = ""
+                    var viaSsh = false
                     try {
-                        val d = tunnel.start(id, port, settings.cfPath.first(), scope)
+                        val d = tunnel.start(id, port, settings.cfPath.first(), settings.tunnelProtocol.first(), scope,
+                            onUrl = { u ->
+                                s.tunnelUrl = u; s.status = "active · Cloudflare"
+                                log(id, "-", "-", "TUNNEL_RESTARTED", "new address: $u")
+                            },
+                            onState = { st ->
+                                s.status = when (st) {
+                                    "active" -> "active · Cloudflare"
+                                    "reconnecting" -> "tunnel reconnecting…"
+                                    else -> "tunnel restarting… (the address will change)"
+                                }
+                            })
                         url = withTimeout(25_000) { d.await() }
                     } catch (e: Exception) { tunnel.stop(id); err = "cloudflared: ${e.message}" }
                     if (url == null) {
                         s.status = "trying SSH tunnel…"
                         try {
                             val d = ssh.start(id, port, reconnect = true,
-                                onUrl = { u -> s.tunnelUrl = u; s.status = "active" },
+                                onUrl = { u -> s.tunnelUrl = u; s.status = "active · SSH tunnel (slower)" },
                                 onDown = { s.status = "tunnel dropped, reconnecting…" })
                             url = withTimeout(70_000) { d.await() }
+                            viaSsh = true
                         } catch (e: Exception) { ssh.stop(id); err += " | ssh: ${e.message}" }
                     }
-                    if (url != null) { s.tunnelUrl = url; s.status = "active" } else s.status = "local only: $err"
+                    if (url != null) {
+                        s.tunnelUrl = url
+                        if (viaSsh) s.status = "active · SSH tunnel (slower)"
+                        else if (!s.status.startsWith("tunnel")) s.status = "active · Cloudflare"
+                    } else s.status = "local only: $err"
                 } else s.status = "active (local network)"
                 scope.launch { delay(maxOf(0L, s.expiresAt - System.currentTimeMillis())); kill(id, "expired") }
                 id
@@ -95,6 +168,7 @@ class ShareManager(
         log(id, "-", "-", "LINK_DISABLED", reason)
         tunnel.stop(id)
         ssh.stop(id)
+        releaseDomain(id)
         scope.launch(Dispatchers.IO) {
             runCatching { s.server?.stop(200, 500) }
             runCatching { db.shareDao().deactivate(id) }

@@ -40,11 +40,12 @@ import androidx.navigation.NavController
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.files.FileKind
 import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.ui.ViewerQueue
 import kotlinx.coroutines.delay
 import java.io.File
 
-private fun videoItem(f: File): MediaItem {
-    val subs = listOf("srt", "vtt").map { File(f.parentFile, f.nameWithoutExtension + "." + it) }.filter { it.exists() }.map {
+private fun videoItem(f: File, withSubtitles: Boolean = true): MediaItem {
+    val subs = if (!withSubtitles) emptyList() else listOf("srt", "vtt").map { File(f.parentFile, f.nameWithoutExtension + "." + it) }.filter { it.exists() }.map {
         MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(it))
             .setMimeType(if (it.extension == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
             .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
@@ -79,7 +80,7 @@ fun PlayerScreen(path: String, nav: NavController) {
     val activity = remember(ctx) { ctx.findActivity() }
     val orientation = LocalConfiguration.current.orientation
     val sl = remember { (ctx.applicationContext as VaultXApp).sl }
-    val files = remember(path) { FileOps.siblings(File(path), FileKind.VIDEO) }
+    val files = remember(path) { ViewerQueue.listFor(path) ?: FileOps.siblings(File(path), FileKind.VIDEO) }
     val start = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
     val prefs = remember { ctx.getSharedPreferences("resume", Context.MODE_PRIVATE) }
 
@@ -99,7 +100,8 @@ fun PlayerScreen(path: String, nav: NavController) {
     val exo = remember {
         sl.music.pause()
         ExoPlayer.Builder(ctx).build().apply {
-            setMediaItems(files.map { videoItem(it) }, start, prefs.getLong(path, 0L))
+            // Subtitle files are only looked up near the start item, so a long library list opens quickly.
+            setMediaItems(files.mapIndexed { i, f -> videoItem(f, kotlin.math.abs(i - start) <= 20) }, start, prefs.getLong(path, 0L))
             prepare(); playWhenReady = true
         }
     }

@@ -77,7 +77,11 @@ class FtpService : Service() {
         shutdown()
         error.value = null
         try {
-            val s = FtpServer(Environment.getExternalStorageDirectory(), port, user, pass, hidden, readOnly)
+            val sl = (application as com.dparadox.vaultx.VaultXApp).sl
+            // Files deleted over FTP go to the Vault X recycle bin instead of being lost for good.
+            val s = FtpServer(Environment.getExternalStorageDirectory(), port, user, pass, hidden, readOnly) { f ->
+                runCatching { kotlinx.coroutines.runBlocking { sl.trash.trash(f) } }.isSuccess
+            }
             s.start()
             server = s
             grabLocks()

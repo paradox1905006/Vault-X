@@ -145,7 +145,9 @@ object ShareServer {
         log: (ip: String, ua: String, event: String, detail: String) -> Unit,
         onKill: (String) -> Unit
     ): ApplicationEngine {
-        val server = embeddedServer(CIO, port = s.port, host = "0.0.0.0") {
+        // CIO closes a connection after 45 s without traffic by default, which cut slow downloads (the browser then
+        // showed "paused" / "failed"). Keep connections open for up to an hour instead.
+        val server = embeddedServer(CIO, port = s.port, host = "0.0.0.0", configure = { connectionIdleTimeoutSeconds = 3600 }) {
             install(PartialContent)
 
             intercept(ApplicationCallPipeline.Plugins) {

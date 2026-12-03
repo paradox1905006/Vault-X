@@ -58,6 +58,11 @@
         </service>
 
         <service
+            android:name=".work.RestoreService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".ftp.FtpService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

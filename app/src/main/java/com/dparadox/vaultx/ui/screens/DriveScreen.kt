@@ -35,6 +35,7 @@ import androidx.navigation.NavController
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.drive.DriveClient
 import com.dparadox.vaultx.data.drive.DriveFile
+import com.dparadox.vaultx.data.drive.DriveStorage
 import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.ui.openWithChooser
 import kotlinx.coroutines.Dispatchers
@@ -80,8 +81,9 @@ fun DriveScreen(nav: NavController) {
     val s = sl.settings
     val scope = rememberCoroutineScope()
 
-    val refresh by s.gdRefresh.collectAsState(null)
-    val email by s.gdEmail.collectAsState("")
+    val accounts by s.gdAccounts.collectAsState(null)
+    val activeSaved by s.gdActive.collectAsState("")
+    val email = (accounts?.firstOrNull { it.email == activeSaved } ?: accounts?.firstOrNull())?.email.orEmpty()
     val savedId by s.gdClientId.collectAsState("")
     val savedSecret by s.gdSecret.collectAsState("")
     val status by drive.status.collectAsState()
@@ -102,8 +104,14 @@ fun DriveScreen(nav: NavController) {
     var rename by remember { mutableStateOf<DriveFile?>(null) }
     var trashAsk by remember { mutableStateOf<DriveFile?>(null) }
     var editing by remember { mutableStateOf<Pair<DriveFile, String>?>(null) }
+    var storage by remember { mutableStateOf<DriveStorage?>(null) }
+    var accMenu by remember { mutableStateOf(false) }
+    var trashMode by remember { mutableStateOf(false) }
+    var trashItems by remember { mutableStateOf<List<DriveFile>>(emptyList()) }
+    var emptyAsk by remember { mutableStateOf(false) }
+    var foreverAsk by remember { mutableStateOf<DriveFile?>(null) }
 
-    val signedIn = refresh?.isNotEmpty() == true
+    val signedIn = accounts?.isNotEmpty() == true
 
     fun toast(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
 
@@ -118,9 +126,29 @@ fun DriveScreen(nav: NavController) {
         }
     }
 
-    LaunchedEffect(signedIn, path.size) { if (signedIn) { searching = false; search = ""; load() } }
+    fun refreshStorage() {
+        scope.launch { storage = runCatching { drive.storage() }.getOrNull() }
+    }
 
-    BackHandler(signedIn && path.size > 1) { path.removeAt(path.size - 1) }
+    fun loadTrash() {
+        scope.launch {
+            loading = true; error = null
+            runCatching { drive.listTrash() }
+                .onSuccess { trashItems = it }
+                .onFailure { error = it.message ?: "Could not load the trash" }
+            loading = false
+        }
+    }
+
+    // a different account: start at My Drive again
+    LaunchedEffect(email) {
+        if (path.size > 1) path.removeRange(1, path.size)
+        trashMode = false; entries = emptyList(); error = null
+        if (signedIn) refreshStorage()
+    }
+    LaunchedEffect(signedIn, path.size, email) { if (signedIn) { searching = false; search = ""; load() } }
+
+    BackHandler(signedIn && (trashMode || path.size > 1)) { if (trashMode) trashMode = false else path.removeAt(path.size - 1) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -136,7 +164,7 @@ fun DriveScreen(nav: NavController) {
             }
             busy = null; progress = null
             toast("Uploaded $ok of ${uris.size}")
-            load()
+            load(); refreshStorage()
         }
     }
 
@@ -189,20 +217,45 @@ fun DriveScreen(nav: NavController) {
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(if (signedIn && email.isNotBlank()) email else "Google Drive", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            navigationIcon = { IconButton({ if (signedIn && path.size > 1) path.removeAt(path.size - 1) else nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") } },
+            title = { Text(if (trashMode) "Trash" else if (signedIn && email.isNotBlank()) email else "Google Drive", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            navigationIcon = {
+                IconButton({
+                    if (trashMode) trashMode = false
+                    else if (signedIn && path.size > 1) path.removeAt(path.size - 1) else nav.popBackStack()
+                }) { Icon(Icons.Rounded.ArrowBack, "Back") }
+            },
             actions = {
                 if (signedIn) {
-                    IconButton({ load() }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+                    IconButton({ if (trashMode) loadTrash() else { load(); refreshStorage() } }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+                    Box {
+                        IconButton({ accMenu = true }) { Icon(Icons.Rounded.AccountCircle, "Accounts") }
+                        DropdownMenu(accMenu, { accMenu = false }) {
+                            accounts?.forEach { a ->
+                                DropdownMenuItem(
+                                    text = { Text(a.email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingIcon = { Icon(if (a.email == email) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle, null) },
+                                    onClick = {
+                                        accMenu = false
+                                        if (busy != null) toast("Wait until the transfer is finished") else scope.launch { drive.switchTo(a.email) }
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Add another account") }, leadingIcon = { Icon(Icons.Rounded.PersonAdd, null) },
+                                onClick = { accMenu = false; scope.launch { drive.signIn(ctx).onSuccess { toast("Account added") } } })
+                            DropdownMenuItem(text = { Text("Sign out of this account") }, leadingIcon = { Icon(Icons.Rounded.Logout, null) },
+                                onClick = { accMenu = false; scope.launch { drive.signOut(email) } })
+                        }
+                    }
                     Box {
                         IconButton({ topMenu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
                         DropdownMenu(topMenu, { topMenu = false }) {
                             DropdownMenuItem(text = { Text("Upload files here") }, leadingIcon = { Icon(Icons.Rounded.CloudUpload, null) },
-                                onClick = { topMenu = false; picker.launch(arrayOf("*/*")) })
+                                onClick = { topMenu = false; trashMode = false; picker.launch(arrayOf("*/*")) })
                             DropdownMenuItem(text = { Text("New folder") }, leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null) },
-                                onClick = { topMenu = false; newFolder = true })
-                            DropdownMenuItem(text = { Text("Sign out") }, leadingIcon = { Icon(Icons.Rounded.Logout, null) },
-                                onClick = { topMenu = false; scope.launch { drive.signOut(); entries = emptyList(); path.removeRange(1, path.size) } })
+                                onClick = { topMenu = false; trashMode = false; newFolder = true })
+                            DropdownMenuItem(text = { Text("Trash") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                onClick = { topMenu = false; trashMode = true; loadTrash() })
                         }
                     }
                 }
@@ -211,7 +264,7 @@ fun DriveScreen(nav: NavController) {
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             when {
-                refresh == null -> {}
+                accounts == null -> {}
                 !signedIn -> SignInCard(
                     idText, { idText = it }, secretText, { secretText = it }, status,
                     onSignIn = {
@@ -230,6 +283,22 @@ fun DriveScreen(nav: NavController) {
                             if (p != null) LinearProgressIndicator(progress = { p.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                             else LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
+                    }
+                    if (status.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            if (status.startsWith("Waiting") || status.startsWith("Finishing")) TextButton({ drive.cancelSignIn() }) { Text("Cancel") }
+                        }
+                    }
+                    storage?.let { StorageCard(it) }
+                    if (trashMode) {
+                        TrashList(
+                            trashItems, loading, error,
+                            onEmpty = { emptyAsk = true },
+                            onRestore = { f -> scope.launch { runCatching { drive.restore(f.id) }.onFailure { toast("Failed: ${it.message}") }; loadTrash(); refreshStorage() } },
+                            onForever = { f -> foreverAsk = f }
+                        )
+                        return@Column
                     }
                     OutlinedTextField(
                         search, { search = it; if (it.isBlank() && searching) { searching = false; load() } }, singleLine = true,
@@ -317,10 +386,40 @@ fun DriveScreen(nav: NavController) {
             confirmButton = {
                 TextButton({
                     trashAsk = null
-                    scope.launch { runCatching { drive.trash(f.id) }.onFailure { toast("Failed: ${it.message}") }; load() }
+                    scope.launch { runCatching { drive.trash(f.id) }.onFailure { toast("Failed: ${it.message}") }; load(); refreshStorage() }
                 }) { Text("Move to trash") }
             },
             dismissButton = { TextButton({ trashAsk = null }) { Text("Cancel") } }
+        )
+    }
+    if (emptyAsk) {
+        AlertDialog(
+            onDismissRequest = { emptyAsk = false }, title = { Text("Empty the trash?") },
+            text = { Text("All ${trashItems.size} item(s) are deleted for good. This cannot be undone.") },
+            confirmButton = {
+                TextButton({
+                    emptyAsk = false
+                    scope.launch {
+                        busy = "Emptying the trash…"; progress = null
+                        runCatching { drive.emptyTrash() }.onSuccess { toast("Trash emptied") }.onFailure { toast("Failed: ${it.message}") }
+                        busy = null
+                        loadTrash(); refreshStorage()
+                    }
+                }) { Text("Empty trash") }
+            },
+            dismissButton = { TextButton({ emptyAsk = false }) { Text("Cancel") } }
+        )
+    }
+    foreverAsk?.let { f ->
+        AlertDialog(
+            onDismissRequest = { foreverAsk = null }, title = { Text("Delete forever?") }, text = { Text(f.name) },
+            confirmButton = {
+                TextButton({
+                    foreverAsk = null
+                    scope.launch { runCatching { drive.deleteForever(f.id) }.onFailure { toast("Failed: ${it.message}") }; loadTrash(); refreshStorage() }
+                }) { Text("Delete forever") }
+            },
+            dismissButton = { TextButton({ foreverAsk = null }) { Text("Cancel") } }
         )
     }
     editing?.let { (f, original) ->
@@ -380,5 +479,64 @@ private fun SignInCard(
             "Keep Vault X open in the recent apps while you sign in. The client secret and tokens are stored encrypted on this phone only.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline
         )
+    }
+}
+
+@Composable
+private fun StorageCard(st: DriveStorage) {
+    Card(Modifier.fillMaxWidth().padding(12.dp, 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (st.limit > 0) {
+                val free = (st.limit - st.used).coerceAtLeast(0L)
+                Text("${FileOps.formatSize(st.used)} used of ${FileOps.formatSize(st.limit)} · ${FileOps.formatSize(free)} free", style = MaterialTheme.typography.titleSmall)
+                LinearProgressIndicator(progress = { (st.used.toFloat() / st.limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            } else {
+                Text("${FileOps.formatSize(st.used)} used (unlimited storage)", style = MaterialTheme.typography.titleSmall)
+            }
+            if (st.trash > 0) Text("In trash: ${FileOps.formatSize(st.trash)}", style = MaterialTheme.typography.labelMedium)
+            Text("Storage is shared with Gmail and Google Photos.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+@Composable
+private fun TrashList(
+    items: List<DriveFile>, loading: Boolean, error: String?,
+    onEmpty: () -> Unit, onRestore: (DriveFile) -> Unit, onForever: (DriveFile) -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${items.size} item(s) in the trash", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Button(onEmpty, enabled = items.isNotEmpty()) { Icon(Icons.Rounded.DeleteForever, null); Spacer(Modifier.width(6.dp)); Text("Empty trash") }
+        }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
+        LazyColumn(Modifier.weight(1f)) {
+            if (!loading && items.isEmpty() && error == null) item { Text("The trash is empty.", Modifier.padding(16.dp)) }
+            items(items, key = { it.id }) { f ->
+                var menu by remember { mutableStateOf(false) }
+                ListItem(
+                    leadingContent = { Icon(if (f.isFolder) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile, null) },
+                    headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        Text(
+                            (if (f.isFolder) "Folder" else FileOps.formatSize(f.size)) +
+                                if (f.modified > 0) " • " + SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(f.modified)) else "",
+                            maxLines = 1
+                        )
+                    },
+                    trailingContent = {
+                        Box {
+                            IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Rounded.Restore, null) }, onClick = { menu = false; onRestore(f) })
+                                DropdownMenuItem(text = { Text("Delete forever") }, leadingIcon = { Icon(Icons.Rounded.DeleteForever, null) }, onClick = { menu = false; onForever(f) })
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider()
+            }
+        }
     }
 }
