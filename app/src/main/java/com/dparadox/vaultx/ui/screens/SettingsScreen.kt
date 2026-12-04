@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import android.os.Environment
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.dparadox.vaultx.VaultXApp
+import com.dparadox.vaultx.data.db.BackupFolder
 import com.dparadox.vaultx.work.BackupScheduler
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -44,11 +46,14 @@ fun SettingsScreen(nav: NavController) {
     val scope = rememberCoroutineScope()
 
     val theme by s.theme.collectAsState("system")
+    val liquidGlass by s.liquidGlass.collectAsState(true)
     val wifi by s.wifiOnly.collectAsState(true)
     val charging by s.chargingOnly.collectAsState(false)
     val backupOn by s.backupEnabled.collectAsState(false)
     val interval by s.backupInterval.collectAsState("daily")
-    val folders by s.backupFolders.collectAsState(emptySet())
+    // Channels that scheduled backup uploads to, and the folders of each one (stored in the upload database).
+    val targets by sl.db.targetDao().all().collectAsState(emptyList())
+    val targetFolders by sl.db.targetDao().allFolders().collectAsState(emptyList())
     val uploadDelay by s.uploadDelay.collectAsState("off")
     val tunnelProto by s.tunnelProtocol.collectAsState("http2")
     val splitSize by s.splitSize.collectAsState("auto")
@@ -66,7 +71,7 @@ fun SettingsScreen(nav: NavController) {
     var chat by remember { mutableStateOf("") }
     var base by remember { mutableStateOf("") }
     var cf by remember { mutableStateOf("") }
-    var folderPicker by remember { mutableStateOf(false) }
+    var folderPickerFor by remember { mutableStateOf<String?>(null) }
     var picker by remember { mutableStateOf(false) }
     val chatStored by s.tgChat.collectAsState("")
     val chatName by s.tgChatName.collectAsState("")
@@ -90,15 +95,25 @@ fun SettingsScreen(nav: NavController) {
 
     fun reschedule() { scope.launch { BackupScheduler.apply(ctx, s) } }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
-        Text("Telegram, appearance, security and storage", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, contentDescription = "Back") }
+            Column {
+                Text("Settings", style = MaterialTheme.typography.headlineSmall)
+                Text("Telegram, appearance, security and storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
 
         Section("Theme") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("system" to "System", "light" to "Light", "dark" to "Dark", "amoled" to "AMOLED").forEach { (k, l) ->
                     FilterChip(theme == k, { scope.launch { s.setTheme(k) } }, { Text(l) })
                 }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Column {
+                SwitchRow("Liquid Glass animation", liquidGlass) { scope.launch { s.setLiquidGlass(it) } }
+                Text("Animated frosted glass surfaces and ambient light across the app", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -109,8 +124,12 @@ fun SettingsScreen(nav: NavController) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Upload destination", style = MaterialTheme.typography.labelMedium)
-                    Text(chatName.ifBlank { if (chat.isBlank()) "Saved Messages / not chosen" else chat }, style = MaterialTheme.typography.titleSmall)
+                    Text(if (targets.size > 1) "Upload channels (${targets.size})" else "Upload destination", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (targets.isNotEmpty()) targets.joinToString(", ") { it.title }
+                        else chatName.ifBlank { if (chat.isBlank()) "Saved Messages / not chosen" else chat },
+                        style = MaterialTheme.typography.titleSmall
+                    )
                 }
                 FilledTonalButton({ picker = true }) { Text("Choose / create") }
             }
@@ -233,19 +252,36 @@ fun SettingsScreen(nav: NavController) {
             SwitchRow("Only while charging", charging) { scope.launch { s.setChargingOnly(it); reschedule() } }
             Text("Run backup", style = MaterialTheme.typography.labelLarge)
             IntervalPicker(interval) { v -> scope.launch { s.setBackupInterval(v); reschedule() } }
-            folders.forEach { f ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(f, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    IconButton({ scope.launch { s.setBackupFolders(folders - f); reschedule() } }) { Icon(Icons.Rounded.Close, "Remove") }
+            Text("Channels and their folders", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Each channel has its own folders. Files from a channel's folders go to that channel only. " +
+                    "Tick more channels in Telegram → Upload destination → Choose / create.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (targets.isEmpty()) {
+                Text("No channel selected yet. Tap “Choose / create” in the Telegram section and tick one or more channels.", style = MaterialTheme.typography.bodySmall)
+            }
+            targets.forEach { t ->
+                val fs = targetFolders.filter { it.chatId == t.chatId }.map { it.path }
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(t.title, style = MaterialTheme.typography.titleSmall)
+                        fs.forEach { f ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(f, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                IconButton({ scope.launch { sl.db.targetDao().removeFolder(t.chatId, f); reschedule() } }) { Icon(Icons.Rounded.Close, "Remove") }
+                            }
+                        }
+                        if (fs.isEmpty()) Text("No folders selected yet. Add one or more folders to back up to this channel.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton({ folderPickerFor = t.chatId }) { Icon(Icons.Rounded.CreateNewFolder, null); Spacer(Modifier.width(6.dp)); Text("Add folder") }
+                    }
                 }
             }
-            if (folders.isEmpty()) Text("No folders selected yet. Add one or more folders to back up.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton({ folderPicker = true }) { Icon(Icons.Rounded.CreateNewFolder, null); Spacer(Modifier.width(6.dp)); Text("Add folder") }
-            if (folderPicker) {
+            folderPickerFor?.let { cid ->
                 val root = Environment.getExternalStorageDirectory()
-                FolderPickerDialog(root, root, { folderPicker = false }) { picked ->
-                    folderPicker = false
-                    scope.launch { s.setBackupFolders(folders + picked.absolutePath); reschedule() }
+                FolderPickerDialog(root, root, { folderPickerFor = null }) { picked ->
+                    folderPickerFor = null
+                    scope.launch { sl.db.targetDao().addFolder(BackupFolder(cid, picked.absolutePath)); reschedule() }
                 }
             }
         }
@@ -273,6 +309,77 @@ fun SettingsScreen(nav: NavController) {
                 }
             }
             OutlinedButton({ nav.navigate("trash") }) { Text("Open recycle bin") }
+        }
+
+        Section("System file access (Root / Shizuku)") {
+            val priv by s.privMode.collectAsState("off")
+            var privTick by remember { mutableIntStateOf(0) }
+            val pa = com.dparadox.vaultx.data.files.PrivilegedAccess
+            val status by produceState("Checking…", priv, privTick) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    when (priv) {
+                        "root" -> if (pa.rootAvailable()) "Root: granted" else "Root: not available or denied. Grant Vault X in your root manager, then tap Check again."
+                        "shizuku" -> when {
+                            !pa.shizukuInstalled(ctx.packageManager, ctx.packageName) -> "Shizuku app is not installed."
+                            !pa.shizukuRunning() -> "Shizuku is installed but not running. Start it (Wireless debugging or root), then tap Check again."
+                            !pa.shizukuGranted() -> "Shizuku is running. Permission for Vault X is not granted yet — tap Grant."
+                            else -> "Shizuku: granted"
+                        }
+                        else -> "Off — Android/data and Android/obb stay hidden, like in any normal app."
+                    }
+                }
+            }
+            Text(
+                "Android 11+ hides Android/data and Android/obb from every normal app. With Root or Shizuku, Vault X can list, open, copy, " +
+                    "rename and delete files there (a Android/data shortcut appears on the Files screen). Only turn this on if you know what you are changing.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(priv == "off", { scope.launch { s.setPrivMode("off") } }, { Text("Off") })
+                FilterChip(priv == "root", {
+                    scope.launch {
+                        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { pa.rootAvailable() }
+                        if (ok) { s.setPrivMode("root"); Toast.makeText(ctx, "Root access enabled", Toast.LENGTH_SHORT).show() }
+                        else Toast.makeText(ctx, "Root is not available, or Vault X was denied", Toast.LENGTH_LONG).show()
+                        privTick++
+                    }
+                }, { Text("Root") })
+                FilterChip(priv == "shizuku", {
+                    scope.launch {
+                        s.setPrivMode("shizuku")
+                        if (pa.shizukuRunning() && !pa.shizukuGranted()) pa.shizukuRequest()
+                        privTick++
+                    }
+                }, { Text("Shizuku") })
+            }
+            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ privTick++ }) { Text("Check again") }
+                if (priv == "shizuku") {
+                    Button({
+                        if (pa.shizukuRunning()) { pa.shizukuRequest(); scope.launch { kotlinx.coroutines.delay(1500); privTick++ } }
+                        else {
+                            val pkg = pa.shizukuPackage(ctx.packageManager, ctx.packageName)
+                            val i = pkg?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
+                            if (i != null) runCatching { ctx.startActivity(i) } else openUrl("https://shizuku.rikka.app/download/")
+                        }
+                    }) { Text(if (pa.shizukuRunning()) "Grant" else "Open Shizuku") }
+                }
+            }
+        }
+
+        Section("Encrypted upload") { EncryptedUploadControls(sl) }
+
+        Section("File picker for other apps") {
+            val da = com.dparadox.vaultx.data.files.DocumentsAccess
+            var docsOn by remember { mutableStateOf(da.isEnabled(ctx)) }
+            SwitchRow("Show Vault X in other apps' file picker", docsOn) { docsOn = it; da.setEnabled(ctx, it) }
+            Text(
+                "When on, Vault X appears under \"Browse files in other apps\" in the Android file picker, so other apps can pick files " +
+                    "from your internal storage through it. Read-only: they can open files but not change or delete them. " +
+                    "Turn it off when you do not need it.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         Section("Security") {

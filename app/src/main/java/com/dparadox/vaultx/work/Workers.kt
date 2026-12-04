@@ -10,10 +10,12 @@ import androidx.work.*
 import com.dparadox.vaultx.ServiceLocator
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.Settings
+import com.dparadox.vaultx.data.db.BackupTargets
 import com.dparadox.vaultx.data.db.BackupRecord
 import com.dparadox.vaultx.data.db.QueueItem
 import com.dparadox.vaultx.data.db.TgUpload
 import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.security.VxCrypt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -146,19 +148,24 @@ private suspend fun netConstraints(s: Settings, charging: Boolean): Constraints 
     .setRequiresCharging(charging).build()
 
 object Uploads {
-    suspend fun enqueue(ctx: Context, sl: ServiceLocator, files: List<File>) {
+    /** @param only send to these channel keys ("me" = Saved Messages); null / empty = every ticked channel. */
+    suspend fun enqueue(ctx: Context, sl: ServiceLocator, files: List<File>, only: List<String>? = null) {
         val dao = sl.db.queueDao()
         var count = 0
         var bytes = 0L
+        // Every ticked channel gets its own copy of the upload. No channel ticked: the destination from settings.
+        BackupTargets.ensureSeeded(sl)
+        val ids = if (!only.isNullOrEmpty()) only else sl.db.targetDao().list().map { it.chatId }
+        val chats: List<String?> = if (ids.isEmpty()) listOf(null) else ids
         withContext(Dispatchers.IO) {
             files.forEach { f ->
                 if (f.isDirectory) {
                     f.walkTopDown().filter { it.isFile }.forEach { c ->
                         val rel = c.parentFile!!.relativeTo(f.parentFile!!).path
-                        dao.insert(QueueItem(path = c.path, relPath = rel)); count++; bytes += c.length()
+                        for (ch in chats) { dao.insert(QueueItem(path = c.path, relPath = rel, chatId = ch)); count++; bytes += c.length() }
                     }
                 } else {
-                    dao.insert(QueueItem(path = f.path, relPath = "")); count++; bytes += f.length()
+                    for (ch in chats) { dao.insert(QueueItem(path = f.path, relPath = "", chatId = ch)); count++; bytes += f.length() }
                 }
             }
         }
@@ -226,34 +233,73 @@ object UploadEngine {
 
     /** Uploads a big file part by part. The number of finished parts is saved, so a later run continues where this one stopped. */
     private suspend fun uploadParts(
-        ctx: Context, sl: ServiceLocator, tracker: TransferTracker, q: QueueItem, f: File, size: Long, partSize: Long
+        ctx: Context, sl: ServiceLocator, tracker: TransferTracker, q: QueueItem, f: File, size: Long, partSize: Long,
+        encKey: ByteArray? = null
     ): kotlin.Result<Unit> {
         val total = FileParts.count(size, partSize)
         var done = if (q.partsDone > 0 && q.partSize == partSize) minOf(q.partsDone, total) else 0
         val dir = File(ctx.cacheDir, "split").apply { mkdirs() }
-        if (dir.usableSpace < partSize + 64L * 1024 * 1024) {
+        // an encrypted part needs a second copy of itself next to the plain part
+        val need = if (encKey != null) partSize * 2 else partSize
+        if (dir.usableSpace < need + 64L * 1024 * 1024) {
             return kotlin.Result.failure(IOException("Not enough free space to cut a ${FileOps.formatSize(partSize)} part"))
         }
+        // encrypted parts are named name.ext.vxenc.part001of003 and every part is its own encrypted file
+        val baseName = if (encKey != null) f.name + VxCrypt.EXT else f.name
         tracker.progress(done.toLong() * partSize)
         while (done < total) {
             val offset = done.toLong() * partSize
             val len = minOf(partSize, size - offset)
-            val partName = FileParts.name(f.name, done + 1, total)
+            val partName = FileParts.name(baseName, done + 1, total)
             val part = File(dir, partName)
+            val encDir = File(ctx.cacheDir, "enc/${q.id}")
+            val encPart = File(encDir, partName)
             try {
                 withContext(Dispatchers.IO) { FileParts.cut(f, offset, len, part) }
+                val toSend = if (encKey != null) {
+                    withContext(Dispatchers.IO) { VxCrypt.encryptFile(part, encPart, encKey) }
+                    part.delete()
+                    encPart
+                } else part
+                val sendSize = toSend.length()
                 val caption = if (q.relPath.isBlank()) partName else q.relPath + "/" + partName
-                val s = sl.telegram.sendDocument(part, caption) { sent -> tracker.progress(offset + sent) }
+                val s = sl.telegram.sendDocument(toSend, caption, q.chatId.orEmpty()) { sent -> tracker.progress(offset + minOf(sent, len)) }
                     .getOrElse { return kotlin.Result.failure(it) }
                 sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
-                    fileName = partName, fileSize = len, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
+                    fileName = partName, fileSize = if (encKey != null) sendSize else len, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
                 done++
                 sl.db.queueDao().setParts(q.id, done, partSize)
             } finally {
                 part.delete()
+                encPart.delete()
             }
         }
         return kotlin.Result.success(Unit)
+    }
+
+    /** Encrypts the file into the cache, uploads the encrypted copy as name.ext.vxenc, then deletes the copy. */
+    private suspend fun uploadSingleEncrypted(
+        ctx: Context, sl: ServiceLocator, tracker: TransferTracker, q: QueueItem, f: File, size: Long, encKey: ByteArray
+    ): kotlin.Result<Unit> {
+        val dir = File(ctx.cacheDir, "enc/${q.id}").apply { mkdirs() }
+        if (dir.usableSpace < size + 64L * 1024 * 1024) {
+            return kotlin.Result.failure(IOException("Not enough free space to encrypt ${f.name}"))
+        }
+        val name = f.name + VxCrypt.EXT
+        val enc = File(dir, name)
+        try {
+            withContext(Dispatchers.IO) { VxCrypt.encryptFile(f, enc, encKey) }
+            val encSize = enc.length()
+            val caption = if (q.relPath.isBlank()) name else q.relPath + "/" + name
+            val s = sl.telegram.sendDocument(enc, caption, q.chatId.orEmpty()) { sent -> tracker.progress(minOf(sent, size)) }
+                .getOrElse { return kotlin.Result.failure(it) }
+            sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
+                fileName = name, fileSize = encSize, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
+            return kotlin.Result.success(Unit)
+        } finally {
+            enc.delete()
+            dir.delete()
+        }
     }
 
     private fun floodSeconds(msg: String?): Long =
@@ -296,6 +342,16 @@ object UploadEngine {
                     tracker.startFile(q.id, f.name, 0L); tracker.finishFile(0L, false)
                     continue
                 }
+                // Encrypted upload: with the switch on, a file is only ever uploaded encrypted.
+                val encOn = sl.settings.encEnabled.first()
+                val encKey = if (encOn) sl.settings.encRing.first().activeKey() else null
+                if (encOn && encKey == null) {
+                    dao.update(q.copy(status = "FAILED", error = "Encrypted upload is on but there is no key. Settings → Encrypted upload."))
+                    tracker.startFile(q.id, f.name, 0L); tracker.finishFile(0L, false)
+                    failures++
+                    if (failures >= 5) { outcome = Outcome.FAILING; break }
+                    continue
+                }
                 dao.update(q.copy(status = "UPLOADING", error = null))
                 tracker.startFile(q.id, f.name, size)
                 val caption = if (q.relPath.isBlank()) f.name else q.relPath + "/" + f.name
@@ -305,17 +361,19 @@ object UploadEngine {
                 val pref = Intervals.parseSize(sl.settings.splitSize.first())
                 val partSize = if (q.partsDone > 0 && q.partSize > 0) q.partSize
                 else (if (pref != null) minOf(pref, limit) else limit).coerceAtLeast(5L * 1024 * 1024)
-                val r: kotlin.Result<Unit> = if (size <= partSize) {
-                    sl.telegram.sendDocument(f, caption) { sent -> tracker.progress(sent) }.map { s ->
+                val r: kotlin.Result<Unit> = if (size <= partSize && encKey != null) {
+                    uploadSingleEncrypted(ctx, sl, tracker, q, f, size, encKey)
+                } else if (size <= partSize) {
+                    sl.telegram.sendDocument(f, caption, q.chatId.orEmpty()) { sent -> tracker.progress(sent) }.map { s ->
                         sl.db.tgDao().insert(TgUpload(chatId = s.chatId, messageId = s.messageId, fileId = s.fileId,
                             fileName = f.name, fileSize = size, folderPath = q.relPath, uploadedAt = System.currentTimeMillis()))
                     }
                 } else {
-                    uploadParts(ctx, sl, tracker, q, f, size, partSize)
+                    uploadParts(ctx, sl, tracker, q, f, size, partSize, encKey)
                 }
                 r.onSuccess {
                     val now = System.currentTimeMillis()
-                    if (q.fp != null) sl.db.backupDao().insert(BackupRecord(q.fp, f.absolutePath, size, now))
+                    if (q.fp != null) sl.db.backupDao().insert(BackupRecord(q.fp, f.absolutePath, size, now, q.chatId.orEmpty()))
                     dao.setStatus(q.id, "DONE")
                     tracker.finishFile(size, true)
                     failures = 0
@@ -368,23 +426,34 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
 
 /** Finds files in the backup folders that were not backed up yet. */
 object BackupScanner {
-    data class Candidate(val file: File, val fp: String, val relDir: String)
+    /** [chat] = the channel (settings key) this file is backed up to. */
+    data class Candidate(val file: File, val fp: String, val relDir: String, val chat: String)
 
+    /**
+     * New files in the backup folders of every selected channel. Each channel has its own folder list and gets
+     * only the files of its own folders (the same folder in two channels is uploaded to both).
+     */
     suspend fun pending(sl: ServiceLocator): List<Candidate> = withContext(Dispatchers.IO) {
-        val folders = sl.settings.backupFolders.first()
+        BackupTargets.ensureSeeded(sl)
+        val dao = sl.db.targetDao()
+        val foldersByChat = dao.folderList().groupBy({ it.chatId }, { it.path })
         val storageRoot = Environment.getExternalStorageDirectory()
         val out = ArrayList<Candidate>()
-        for (folder in folders) {
-            val dir = File(folder)
-            if (!dir.exists()) continue
-            for (f in dir.walkTopDown().filter { it.isFile && it.length() > 0 }) {
-                val fp = "${f.absolutePath}|${f.length()}|${f.lastModified()}"
-                if (sl.db.backupDao().has(fp) > 0) continue
-                val relDir = f.parentFile?.relativeToOrNull(storageRoot)?.path ?: f.parent.orEmpty()
-                out += Candidate(f, fp, relDir)
+        for (target in dao.list()) {
+            val chat = target.chatId
+            for (folder in foldersByChat[chat].orEmpty()) {
+                val dir = File(folder)
+                if (!dir.exists()) continue
+                for (f in dir.walkTopDown().filter { it.isFile && it.length() > 0 }) {
+                    val fp = "${f.absolutePath}|${f.length()}|${f.lastModified()}"
+                    if (sl.db.backupDao().has(fp, chat) > 0) continue
+                    val relDir = f.parentFile?.relativeToOrNull(storageRoot)?.path ?: f.parent.orEmpty()
+                    out += Candidate(f, fp, relDir, chat)
+                }
             }
         }
-        out
+        // a folder inside another folder of the same channel would otherwise be listed twice
+        out.distinctBy { it.chat to it.fp }
     }
 
     /** Puts every new file into the upload queue (so it can be paused or cancelled there). Returns how many were added. */
@@ -392,8 +461,8 @@ object BackupScanner {
         val q = sl.db.queueDao()
         var added = 0
         for (c in pending(sl)) {
-            if (q.queuedFp(c.fp) > 0) continue
-            q.insert(QueueItem(path = c.file.path, relPath = c.relDir, fp = c.fp))
+            if (q.queuedFp(c.fp, c.chat) > 0) continue
+            q.insert(QueueItem(path = c.file.path, relPath = c.relDir, fp = c.fp, chatId = c.chat))
             added++
         }
         return added
@@ -411,17 +480,24 @@ object BackupScheduler {
         OneTimeWorkRequestBuilder<W>().setInitialDelay(minutes, TimeUnit.MINUTES).setConstraints(c)
             .setInputData(workDataOf("chain" to true)).build()
 
-    private suspend fun enabled(s: Settings) = s.backupEnabled.first() && s.backupFolders.first().isNotEmpty()
+    /** Scheduled backup is on and at least one selected channel has a folder. */
+    private suspend fun enabled(ctx: Context, s: Settings): Boolean {
+        if (!s.backupEnabled.first()) return false
+        val sl = (ctx.applicationContext as VaultXApp).sl
+        BackupTargets.ensureSeeded(sl)
+        val targets = sl.db.targetDao().list().map { it.chatId }.toSet()
+        return sl.db.targetDao().folderList().any { it.chatId in targets }
+    }
 
     suspend fun apply(ctx: Context, s: Settings) {
         val c = netConstraints(s, s.chargingOnly.first())
-        scheduleWork(WorkManager.getInstance(ctx), enabled(s), s.backupInterval.first(), PERIODIC, CHAIN,
+        scheduleWork(WorkManager.getInstance(ctx), enabled(ctx, s), s.backupInterval.first(), PERIODIC, CHAIN,
             { m -> periodicReq<BackupWorker>(m, c) }, { m -> chainReq<BackupWorker>(m, c) })
     }
 
     /** Called when a chained run ends: plans the next one. */
     suspend fun scheduleNext(ctx: Context, s: Settings) {
-        val minutes = if (enabled(s)) Intervals.parse(s.backupInterval.first()) else null
+        val minutes = if (enabled(ctx, s)) Intervals.parse(s.backupInterval.first()) else null
         if (minutes == null || minutes >= 15L) return
         val c = netConstraints(s, s.chargingOnly.first())
         WorkManager.getInstance(ctx).enqueueUniqueWork(CHAIN, ExistingWorkPolicy.APPEND_OR_REPLACE, chainReq<BackupWorker>(minutes, c))
@@ -456,25 +532,44 @@ class BackupWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
     }
 }
 
-/** Uploads the upload-database backup (JSON) to the destination chat and pins it. */
+/**
+ * Uploads the upload-database backup (JSON: uploads, backup history, selected channels and their folders) to every
+ * selected channel and pins it there. Each channel keeps only its newest pinned copy.
+ */
 object DbBackupJob {
+    /** "chat|message;chat|message": the last pinned backup message of every channel. Old versions stored a single "chat|message". */
+    private fun parseLast(raw: String): Map<String, Long> = raw.split(';').mapNotNull { e ->
+        val c = e.substringBefore('|', "")
+        val m = e.substringAfter('|', "").toLongOrNull()
+        if (c.isNotBlank() && m != null) c to m else null
+    }.toMap()
+
+    private fun encodeLast(m: Map<String, Long>): String = m.entries.joinToString(";") { "${it.key}|${it.value}" }
+
     suspend fun uploadNow(ctx: Context, sl: ServiceLocator): kotlin.Result<Unit> {
+        com.dparadox.vaultx.data.db.BackupTargets.ensureSeeded(sl)
         val file = File(ctx.cacheDir, com.dparadox.vaultx.data.db.DbBackup.fileName())
         try {
             withContext(Dispatchers.IO) { file.outputStream().buffered().use { com.dparadox.vaultx.data.db.DbBackup.export(sl, it) } }
             val uploaded = sl.db.tgDao().count()
             val caption = "Vault X upload database · ${java.text.SimpleDateFormat("dd MMM yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date())} · $uploaded files"
-            val sent = sl.telegram.sendDocument(file, caption).getOrElse { return kotlin.Result.failure(it) }
-            val pin = sl.telegram.pinMessage(sent.chatId, sent.messageId)
-            if (pin.isFailure) return kotlin.Result.failure(IOException("Uploaded, but pinning failed: ${pin.exceptionOrNull()?.message}"))
-            // Replace the previous pin so automatic backups do not pile up pinned messages.
-            val last = sl.settings.dbLastMsg.first()
-            if (last.contains('|')) {
-                val chat = last.substringBefore('|')
-                last.substringAfter('|').toLongOrNull()?.let { sl.telegram.unpinMessage(chat, it) }
+            val targets = sl.db.targetDao().list()
+            // no channel ticked yet: use the single destination from settings, like before
+            val chats = if (targets.isEmpty()) listOf("" to "the destination chat") else targets.map { it.chatId to it.title }
+            val last = parseLast(sl.settings.dbLastMsg.first()).toMutableMap()
+            val errors = ArrayList<String>()
+            for ((chat, title) in chats) {
+                val res = sl.telegram.sendDocument(file, caption, chat)
+                val sent = res.getOrNull()
+                if (sent == null) { errors += "$title: ${res.exceptionOrNull()?.message}"; continue }
+                val pin = sl.telegram.pinMessage(sent.chatId, sent.messageId)
+                if (pin.isFailure) { errors += "$title: uploaded, but pinning failed: ${pin.exceptionOrNull()?.message}"; continue }
+                // Replace the previous pin of this channel so automatic backups do not pile up pinned messages.
+                last[sent.chatId]?.let { sl.telegram.unpinMessage(sent.chatId, it) }
+                last[sent.chatId] = sent.messageId
             }
-            sl.settings.setDbLastMsg("${sent.chatId}|${sent.messageId}")
-            return kotlin.Result.success(Unit)
+            sl.settings.setDbLastMsg(encodeLast(last))
+            return if (errors.isEmpty()) kotlin.Result.success(Unit) else kotlin.Result.failure(IOException(errors.joinToString("; ")))
         } finally {
             file.delete()
         }

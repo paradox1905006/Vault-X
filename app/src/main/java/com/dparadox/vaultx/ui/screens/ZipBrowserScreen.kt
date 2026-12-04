@@ -50,6 +50,7 @@ fun ZipBrowserScreen(zipPath: String, nav: NavController) {
     var busy by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<ZipAction?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<List<String>?>(null) }
     val fmt = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
 
     val entries by produceState<List<ZipTools.ZEntry>?>(null, zipPath, reload) {
@@ -107,6 +108,7 @@ fun ZipBrowserScreen(zipPath: String, nav: NavController) {
                         IconButton({ action = ZipAction.CopyTo(selected.toList()) }) { Icon(Icons.Rounded.ContentCopy, "Copy to…") }
                         IconButton({ action = ZipAction.MoveTo(selected.toList()) }) { Icon(Icons.Rounded.DriveFileMove, "Move to…") }
                         if (selected.size == 1) IconButton({ action = ZipAction.Rename(selected.first()) }) { Icon(Icons.Rounded.DriveFileRenameOutline, "Rename") }
+                        IconButton({ deleting = selected.toList() }) { Icon(Icons.Rounded.Delete, "Delete") }
                     }
                 }
             )
@@ -142,6 +144,16 @@ fun ZipBrowserScreen(zipPath: String, nav: NavController) {
                 }
             }
         }
+    }
+
+    deleting?.let { paths ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete ${paths.size} item(s) from the zip?") },
+            text = { Text("They are removed from the zip file itself. This cannot be undone.") },
+            confirmButton = { TextButton({ deleting = null; work("Deleted") { ZipTools.remove(zip, paths) } }) { Text("Delete") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } }
+        )
     }
 
     when (val a = action) {

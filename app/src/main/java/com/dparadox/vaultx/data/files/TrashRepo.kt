@@ -15,6 +15,8 @@ class TrashRepo(private val dao: TrashDao, private val settings: Settings) {
     private fun dir() = File(Environment.getExternalStorageDirectory(), ".VaultXTrash").apply { mkdirs() }
 
     suspend fun trash(f: File) = withContext(Dispatchers.IO) {
+        // Android/data & Android/obb (Root/Shizuku): the recycle bin cannot hold them, so they are deleted for good.
+        if (com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(f)) { com.dparadox.vaultx.data.files.PrivilegedAccess.delete(f); return@withContext }
         val t = FileOps.unique(dir(), f.name)
         val size = FileOps.size(f)
         FileOps.moveTo(f, t)

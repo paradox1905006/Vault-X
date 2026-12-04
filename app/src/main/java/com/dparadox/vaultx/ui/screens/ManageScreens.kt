@@ -140,6 +140,8 @@ fun AnalyzerScreen(nav: NavController) {
     var reload by remember { mutableIntStateOf(0) }
     val root = remember { Environment.getExternalStorageDirectory() }
     var loading by remember { mutableStateOf(false) }
+    // deleted rows are hidden right away, so the whole storage is not scanned again after every delete
+    var removed by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val result by produceState(emptyList<Pair<String, File>>(), mode, reload) {
         loading = true; value = emptyList()
@@ -171,11 +173,11 @@ fun AnalyzerScreen(nav: NavController) {
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn {
-            items(result, key = { it.second.path }) { (info, f) ->
+            items(result.filter { it.second.path !in removed }, key = { it.second.path }) { (info, f) ->
                 ListItem(
                     headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text("$info • ${f.parent}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingContent = { IconButton({ scope.launch { sl.trash.trash(f); reload++ } }) { Icon(Icons.Rounded.Delete, "Move to recycle bin") } })
+                    trailingContent = { IconButton({ scope.launch { runCatching { sl.trash.trash(f) }.onSuccess { removed = removed + f.path } } }) { Icon(Icons.Rounded.Delete, "Move to recycle bin") } })
             }
         }
     }

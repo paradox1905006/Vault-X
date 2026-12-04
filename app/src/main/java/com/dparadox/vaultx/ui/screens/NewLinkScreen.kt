@@ -58,7 +58,7 @@ fun NewLinkScreen(nav: NavController, main: MainViewModel) {
     val volumes by produceState(emptyList<FileOps.Volume>()) { value = withContext(Dispatchers.IO) { runCatching { FileOps.volumes(ctx) }.getOrDefault(emptyList()) } }
     val entries by produceState(emptyList<File>(), cur) {
         val d = cur
-        value = if (d == null) emptyList() else withContext(Dispatchers.IO) { FileOps.list(d, false, SortMode.NAME) }
+        value = if (d == null) emptyList() else withContext(Dispatchers.IO) { FileOps.list(d, false, SortMode.DATE) }
     }
 
     fun toggle(f: File) {

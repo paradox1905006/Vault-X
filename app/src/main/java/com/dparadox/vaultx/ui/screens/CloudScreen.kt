@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,6 +28,8 @@ import com.dparadox.vaultx.data.db.QueueItem
 import com.dparadox.vaultx.data.db.TgUpload
 import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.ui.openWithChooser
+import com.dparadox.vaultx.ui.components.*
+import com.dparadox.vaultx.ui.theme.*
 import com.dparadox.vaultx.work.BackupScheduler
 import com.dparadox.vaultx.work.RestoreManager
 import com.dparadox.vaultx.work.TransferTracker
@@ -35,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -45,8 +49,10 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
     val ctx = LocalContext.current
     val sl = remember { (ctx.applicationContext as VaultXApp).sl }
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableStateOf(0) }
-    val uploads by sl.db.tgDao().all().collectAsState(emptyList())
+    var tab by rememberSaveable { mutableStateOf(-1) } // -1 = no section window open
+    val chatId by sl.settings.tgChat.collectAsState("")
+    // Only the files of the selected channel: after a channel change the list follows the new channel.
+    val uploads by remember(chatId) { sl.db.tgDao().allFor(com.dparadox.vaultx.data.chatKey(chatId)) }.collectAsState(emptyList())
     val queue by sl.db.queueDao().all().collectAsState(emptyList())
     val backups by sl.db.backupDao().recent().collectAsState(emptyList())
     val backupCount by sl.db.backupDao().count().collectAsState(0)
@@ -58,10 +64,15 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
     var status by remember { mutableStateOf("Checking Telegram…") }
     var filter by rememberSaveable { mutableStateOf("") }
     var picker by remember { mutableStateOf(false) }
+    var channelsDialog by remember { mutableStateOf(false) }
     var editUpload by remember { mutableStateOf<TgUpload?>(null) }
     var editQueue by remember { mutableStateOf<QueueItem?>(null) }
-    val chatId by sl.settings.tgChat.collectAsState("")
     val chatName by sl.settings.tgChatName.collectAsState("")
+    // Channels ticked in the picker and their backup folders; the chip row switches which one the Cloud tab shows.
+    val targets by sl.db.targetDao().all().collectAsState(emptyList())
+    val encOn by sl.settings.encEnabled.collectAsState(false)
+    val encRing by sl.settings.encRing.collectAsState(com.dparadox.vaultx.security.EncKeyring.EMPTY)
+    val targetFolders by sl.db.targetDao().allFolders().collectAsState(emptyList())
 
     LaunchedEffect(Unit) {
         status = sl.telegram.getMe().fold({ "Connected as @$it" }, { "Not connected: ${it.message}" })
@@ -107,12 +118,28 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
     fun openWith(u: TgUpload) {
         scope.launch {
             val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
-            val target = File(dir, safePath(u.fileName).replace("/", "_").ifBlank { "file" })
+            val rawName = safePath(u.fileName).replace("/", "_").ifBlank { "file" }
+            val enc = com.dparadox.vaultx.security.VxCrypt.isEncryptedName(rawName)
+            val target = File(dir, if (enc) com.dparadox.vaultx.security.VxCrypt.plainName(rawName).ifBlank { "file" } else rawName)
+            val expected = if (enc) com.dparadox.vaultx.security.VxCrypt.plainSize(u.fileSize) else u.fileSize
             Toast.makeText(ctx, "Downloading ${u.fileName}…", Toast.LENGTH_SHORT).show()
-            val r = if (target.exists() && target.length() == u.fileSize && u.fileSize > 0) Result.success(Unit)
-            else sl.telegram.download(u.fileId, target.also { it.delete() }).map { }
+            val r: Result<Unit> = if (target.exists() && target.length() == expected && expected > 0) Result.success(Unit)
+            else if (!enc) sl.telegram.download(u.fileId, target.also { it.delete() }).map { }
+            else {
+                // encrypted upload: download the .vxenc file, then decrypt it with the keys of this phone
+                val encFile = File(dir, "$rawName.dl")
+                val ring = sl.settings.encRing.first()
+                sl.telegram.download(u.fileId, encFile.also { it.delete() }).mapCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        try {
+                            target.delete()
+                            com.dparadox.vaultx.security.VxCrypt.decryptFile(encFile, target) { kid -> ring.keyFor(kid) }
+                        } catch (e: Exception) { target.delete(); throw e } finally { encFile.delete() }
+                    }
+                }
+            }
             r.onSuccess { openWithChooser(ctx, target) }
-                .onFailure { Toast.makeText(ctx, "Download failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(ctx, "Failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -136,17 +163,64 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Text("Telegram Cloud", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 0.dp))
-        Text(status, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 16.dp))
-        if (status.startsWith("Not connected")) TextButton({ main.tab = 4 }, Modifier.padding(horizontal = 8.dp)) { Text("Open Telegram settings") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        VxTopAppBar(onSettings = { nav.navigate("settings") })
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = VxSpace.screen, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VxSpace.sm)
+        ) {
+            Text("Telegram Cloud", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            VxStatusPill(
+                label = if (status.startsWith("Connected")) "Connected" else if (status.startsWith("Not connected")) "Offline" else "Checking",
+                tone = if (status.startsWith("Connected")) VxTone.Success else if (status.startsWith("Not connected")) VxTone.Warning else VxTone.Info
+            )
+        }
+        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = VxSpace.screen))
+        if (status.startsWith("Not connected")) TextButton({ nav.navigate("settings") }, Modifier.padding(horizontal = 8.dp)) { Text("Open Telegram settings") }
         Card(Modifier.fillMaxWidth().padding(16.dp, 8.dp)) {
+          Column {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Upload destination", style = MaterialTheme.typography.labelMedium)
-                    Text(chatName.ifBlank { if (chatId.isBlank()) "Saved Messages / not chosen" else chatId }, style = MaterialTheme.typography.titleMedium)
+                    Text(if (targets.size > 1) "Upload channels (${targets.size})" else "Upload destination", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        if (targets.isNotEmpty()) targets.joinToString(", ") { it.title }
+                        else chatName.ifBlank { if (chatId.isBlank()) "Saved Messages / not chosen" else chatId },
+                        style = MaterialTheme.typography.titleMedium
+                    )
                 }
                 FilledTonalButton({ picker = true }) { Text("Choose / create") }
+            }
+            // quick on/off for encrypted upload (the key is created in Settings → Encrypted upload)
+            Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Lock, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Encrypted upload", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(encOn, { on ->
+                    if (!on) scope.launch { sl.settings.setEncEnabled(false) }
+                    else if (encRing.activeKey() != null) scope.launch { sl.settings.setEncEnabled(true) }
+                    else {
+                        Toast.makeText(ctx, "Set a password and create your keystore first", Toast.LENGTH_SHORT).show()
+                        nav.navigate("settings")
+                    }
+                })
+            }
+          }
+        }
+        OutlinedButton(
+            { channelsDialog = true },
+            Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp)
+        ) { Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(6.dp)); Text("Add more channel") }
+        if (targets.size > 1) {
+            Text("Showing files of:", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+            LazyRow(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(targets, key = { it.chatId }) { t ->
+                    FilterChip(
+                        com.dparadox.vaultx.data.chatKey(chatId) == t.chatId,
+                        { scope.launch { com.dparadox.vaultx.data.db.BackupTargets.setActive(sl, t.chatId, t.title); folderFilter = "" } },
+                        label = { Text(t.title, maxLines = 1) }
+                    )
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -158,6 +232,7 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
             }
         }
         if (picker) ChatPickerDialog(sl) { picker = false }
+        if (channelsDialog) ChannelsDialog(sl) { channelsDialog = false }
         editUpload?.let { u ->
             InputDialog("Edit caption (folder/name)", if (u.folderPath.isBlank()) u.fileName else u.folderPath + "/" + u.fileName,
                 { editUpload = null }) { saveEdit(u, it); editUpload = null }
@@ -212,11 +287,42 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                 }
             }
         }
-        TabRow(tab) {
-            listOf("Files (${uploads.size})", "Queue (${queue.count { it.status != "DONE" }})", "Backup", "DB").forEachIndexed { i, t ->
-                Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) })
+        // Each section opens in its own full-screen window, so lists are never cut off by the bottom bar.
+        val sections = listOf(
+            Triple("Uploads (${uploads.size})", Icons.Rounded.CloudDone, "Files stored in the channel"),
+            Triple("Queue (${queue.count { it.status != "DONE" }})", Icons.Rounded.Schedule, "Pending and running uploads"),
+            Triple("Backup", Icons.Rounded.Backup, "Auto backup and history"),
+            Triple("DB", Icons.Rounded.Storage, "Export / import the database"),
+        )
+        Column(Modifier.padding(16.dp, 4.dp, 16.dp, 132.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            sections.chunked(2).forEachIndexed { row, pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEachIndexed { col, (title, icon, sub) ->
+                        val idx = row * 2 + col
+                        Card(onClick = { tab = idx }, modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(14.dp)) {
+                                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(6.dp))
+                                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 2)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+    if (tab >= 0) androidx.compose.ui.window.Dialog(
+        onDismissRequest = { tab = -1 },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+      Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().systemBarsPadding()) {
+            TopAppBar(
+                title = { Text(listOf("Uploads (${uploads.size})", "Queue (${queue.count { it.status != "DONE" }})", "Backup", "Database backup").getOrElse(tab) { "" }) },
+                navigationIcon = { IconButton({ tab = -1 }) { Icon(Icons.Rounded.ArrowBack, "Back") } }
+            )
+            Box(Modifier.weight(1f)) {
         when (tab) {
             0 -> Column {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -241,11 +347,15 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                         }
                         Spacer(Modifier.width(8.dp))
                         if (syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.weight(1f))
+                        TextButton({ nav.navigate("history") }) { Icon(Icons.Rounded.History, null); Spacer(Modifier.width(4.dp)); Text("Show more") }
                     } else {
                         Text(
                             "Bot API cannot read the channel, so this list only has files uploaded from this app. Switch to TDLib in Settings to list everything in the channel.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton({ nav.navigate("history") }) { Icon(Icons.Rounded.History, null); Spacer(Modifier.width(4.dp)); Text("Show more") }
                     }
                 }
                 if (syncMsg.isNotBlank() && mode == "tdlib") Text(syncMsg, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
@@ -259,7 +369,7 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                         }
                     }
                 }
-                LazyColumn {
+                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (uploads.isEmpty()) item { Text(if (mode == "tdlib") "Nothing found in this channel yet." else "Nothing uploaded yet. In Files, select items and tap the cloud-upload icon.", Modifier.padding(16.dp)) }
                     items(uploads.filter { (it.fileName.contains(filter, true) || it.folderPath.contains(filter, true)) && inFolder(it) }, key = { it.id }) { u ->
                         ListItem(
@@ -298,7 +408,7 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                     FilledTonalButton({ scope.launch { sl.db.queueDao().retryFailed(); Uploads.kick(ctx, sl) } }) { Text("Retry failed") }
                     OutlinedButton({ scope.launch { sl.db.queueDao().clearDone() } }) { Text("Clear done") }
                 }
-                LazyColumn {
+                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (queue.isEmpty()) item { Text("The upload queue is empty.", Modifier.padding(16.dp)) }
                     items(queue, key = { it.id }) { q ->
                         val live = xfer.active && xfer.queueId == q.id
@@ -311,6 +421,8 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                                         else q.status + (q.error?.let { " — $it" } ?: "")
                                     )
                                     if (live) LinearProgressIndicator(progress = { xfer.filePercent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                                    val chTitle = targets.firstOrNull { it.chatId == q.chatId }?.title
+                                    if (chTitle != null && targets.size > 1) Text("→ $chTitle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                                 }
                             },
                             trailingContent = {
@@ -334,19 +446,25 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                     }
                 }
             }
-            2 -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Configure folders, schedule and rules in Settings → Auto backup. New files are put in the Queue tab, where each can be paused or cancelled.")
-                Button({ BackupScheduler.runNow(ctx); Toast.makeText(ctx, "Backup started", Toast.LENGTH_SHORT).show() }) { Text("Backup now") }
-                Text("Uploaded by backup ($backupCount)", style = MaterialTheme.typography.titleMedium)
-                LazyColumn {
-                    items(backups, key = { it.fp }) { b ->
-                        ListItem(headlineContent = { Text(File(b.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text("${FileOps.formatSize(b.size)} • ${b.path}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                    }
-                    if (backupCount > backups.size) item { Text("Showing the newest ${backups.size}. Export the database in the DB tab to get the full list.", Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium) }
+            2 -> LazyColumn(contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { Text("Configure channels, folders, schedule and rules in Settings → Auto backup. New files are put in the Queue tab, where each can be paused or cancelled.") }
+                if (targets.isEmpty()) item { Text("No channel selected yet. Use “Choose / create” above and tick one or more channels.", style = MaterialTheme.typography.bodySmall) }
+                items(targets, key = { it.chatId }) { t ->
+                    val n = targetFolders.count { it.chatId == t.chatId }
+                    Text("${t.title} — $n folder(s)", style = MaterialTheme.typography.bodyMedium)
                 }
+                item { Button({ BackupScheduler.runNow(ctx); Toast.makeText(ctx, "Backup started", Toast.LENGTH_SHORT).show() }) { Text("Backup now") } }
+                item { Text("Uploaded by backup ($backupCount)", style = MaterialTheme.typography.titleMedium) }
+                items(backups, key = { it.fp + "|" + it.chatId }) { b ->
+                    ListItem(headlineContent = { Text(File(b.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text("${FileOps.formatSize(b.size)} • ${b.path}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                }
+                if (backupCount > backups.size) item { Text("Showing the newest ${backups.size}. Export the database in the DB tab to get the full list.", Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium) }
             }
             else -> DbBackupTab(sl)
         }
+            }
+        }
+      }
     }
 }

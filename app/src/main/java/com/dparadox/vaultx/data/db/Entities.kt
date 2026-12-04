@@ -36,13 +36,26 @@ data class QueueItem(
     /** Big files are uploaded in parts: how many parts are already in Telegram (upload continues from here). */
     @ColumnInfo(defaultValue = "0") val partsDone: Int = 0,
     /** Part size in bytes that was chosen when the first part was sent (0 = not split). */
-    @ColumnInfo(defaultValue = "0") val partSize: Long = 0L
+    @ColumnInfo(defaultValue = "0") val partSize: Long = 0L,
+    /** Channel this item is sent to ("me" = Saved Messages). null = the channel selected when the upload runs. */
+    val chatId: String? = null
 )
 
-@Entity(tableName = "backup_history")
+/** One row per (file fingerprint, channel): the same file can be backed up to several channels. */
+@Entity(tableName = "backup_history", primaryKeys = ["fp", "chatId"])
 data class BackupRecord(
-    @PrimaryKey val fp: String, val path: String, val size: Long, val backedUpAt: Long
+    val fp: String, val path: String, val size: Long, val backedUpAt: Long,
+    /** Channel the file was backed up to. "" = made before channels were tracked (counts for every channel). */
+    val chatId: String = ""
 )
+
+/** A channel/group that scheduled backup uploads to. chatId = settings key ("me" = Saved Messages). Several can be selected at once. */
+@Entity(tableName = "backup_targets")
+data class BackupTarget(@PrimaryKey val chatId: String, val title: String, val addedAt: Long = System.currentTimeMillis())
+
+/** A backup folder that belongs to one channel: files of this folder are uploaded to that channel only. */
+@Entity(tableName = "backup_folders", primaryKeys = ["chatId", "path"])
+data class BackupFolder(val chatId: String, val path: String)
 
 @Entity(tableName = "share_links")
 data class ShareLink(

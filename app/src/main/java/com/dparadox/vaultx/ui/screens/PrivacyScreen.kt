@@ -6,13 +6,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.dparadox.vaultx.ui.components.*
+import com.dparadox.vaultx.ui.theme.VxColor
+import com.dparadox.vaultx.ui.theme.VxSpace
 
 private val privacySections: List<Pair<String, String>> = listOf(
     "Your files stay yours" to
@@ -42,13 +49,22 @@ private val privacySections: List<Pair<String, String>> = listOf(
         "These terms may change with app updates. You can read them again any time in Settings → Help & about → Privacy policy & terms."
 )
 
+private data class PromiseItem(val icon: ImageVector, val colors: Pair<Color, Color>, val title: String, val body: String)
+
+private val quickPromises = listOf(
+    PromiseItem(Icons.Rounded.PhoneAndroid, VxColor.CatDocs, "Your files stay yours", "Vault X reads phone storage only to show and move your files. Nothing is sent to us."),
+    PromiseItem(Icons.AutoMirrored.Rounded.Send, VxColor.CatFolders, "Telegram is your cloud", "Uploads go straight from this phone to the channels you pick, using your own account."),
+    PromiseItem(Icons.Rounded.Link, VxColor.CatApks, "Links are served by your phone", "Shared files leave through your tunnel or Wi-Fi. Stop a link and it is gone."),
+    PromiseItem(Icons.Rounded.Shield, VxColor.CatVideos, "No ads, no tracking", "No analytics, no ad IDs. Crash logs stay on the device unless you send them.")
+)
+
 @Composable
 private fun PrivacyText(modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         privacySections.forEach { (title, body) ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(body, style = MaterialTheme.typography.bodyMedium)
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -57,18 +73,74 @@ private fun PrivacyText(modifier: Modifier = Modifier) {
 /** Shown on first launch (and after the terms are reset). Nothing else in the app opens until the user agrees. */
 @Composable
 fun PrivacyAgreeScreen(onAgree: () -> Unit, onDecline: () -> Unit) {
+    var showFull by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Text("Vault X", style = MaterialTheme.typography.headlineMedium)
-            Text("Privacy policy & terms", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.outline)
-            Spacer(Modifier.height(16.dp))
-            PrivacyText()
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = VxSpace.xl, vertical = VxSpace.lg),
+            verticalArrangement = Arrangement.spacedBy(VxSpace.lg)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(VxSpace.md)) {
+                VxLogoMark(size = 48.dp)
+                Column {
+                    Text("Vault X", style = MaterialTheme.typography.titleLarge)
+                    Text("Your Files. Your Cloud. Your Control.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Privacy & terms", style = MaterialTheme.typography.headlineMedium)
+                Text("Four short promises before you start.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            VxCard(Modifier.fillMaxWidth(), padding = VxSpace.lg) {
+                Column(verticalArrangement = Arrangement.spacedBy(VxSpace.lg)) {
+                    quickPromises.forEach { item ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(VxSpace.md), verticalAlignment = Alignment.Top) {
+                            VxBadge(icon = item.icon, lightColor = item.colors.first, baseColor = item.colors.second, size = 44.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                Text(item.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            TextButton(onClick = { showFull = !showFull }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(if (showFull) "Hide full privacy policy & terms" else "Read full privacy policy & terms")
+            }
+
+            if (showFull) {
+                VxCard(Modifier.fillMaxWidth(), padding = VxSpace.lg) {
+                    PrivacyText()
+                }
+            }
         }
-        HorizontalDivider()
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("By tapping “I agree” you accept the privacy policy and terms above.", style = MaterialTheme.typography.bodySmall)
-            Button(onAgree, Modifier.fillMaxWidth()) { Text("I agree") }
-            TextButton(onDecline, Modifier.fillMaxWidth()) { Text("Decline and exit") }
+
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = VxSpace.xl, vertical = VxSpace.md),
+            verticalArrangement = Arrangement.spacedBy(VxSpace.sm),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "By continuing you accept the privacy policy and terms of use. You can read them again in Settings → About.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            VxPrimaryButton(
+                text = "I agree",
+                icon = Icons.Rounded.Check,
+                onClick = onAgree,
+                modifier = Modifier.fillMaxWidth()
+            )
+            TextButton(onDecline, Modifier.fillMaxWidth()) {
+                Text("Decline and exit", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -76,11 +148,23 @@ fun PrivacyAgreeScreen(onAgree: () -> Unit, onDecline: () -> Unit) {
 /** Read-only copy reachable from Settings. */
 @Composable
 fun PrivacyScreen(nav: NavController) {
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Privacy & terms") }, navigationIcon = {
-            IconButton({ nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") }
-        })
-    }) { pad ->
-        Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(20.dp)) { PrivacyText() }
+    Scaffold(
+        containerColor = Color.Transparent,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { Text("Privacy & terms") },
+                navigationIcon = {
+                    IconButton({ nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") }
+                }
+            )
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(VxSpace.lg)) {
+            VxCard(Modifier.fillMaxWidth()) {
+                PrivacyText()
+            }
+            Spacer(Modifier.height(VxSpace.xxl))
+        }
     }
 }

@@ -44,7 +44,9 @@ object ShareServer {
 
     private fun relOf(s: LinkState, f: File): String {
         val c = f.canonicalPath
-        val root = s.roots.first { c == it.canonicalPath || c.startsWith(it.canonicalPath + File.separator) }
+        // a symlink that points outside the shared folder must not crash the listing (resolve() refuses to serve it)
+        val root = s.roots.firstOrNull { c == it.canonicalPath || c.startsWith(it.canonicalPath + File.separator) }
+            ?: return (s.roots.firstOrNull { f.path.startsWith(it.path + File.separator) }?.let { it.name + f.path.removePrefix(it.path) } ?: f.name)
         return root.name + c.removePrefix(root.canonicalPath).replace(File.separatorChar, '/')
     }
 

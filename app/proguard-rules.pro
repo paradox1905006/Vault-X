@@ -68,3 +68,7 @@
 
 # Enums are used with valueOf()/values() by Room and settings
 -keepclassmembers enum * { public static **[] values(); public static ** valueOf(java.lang.String); }
+
+# Shizuku is called through reflection (newProcess is private since API 13)
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

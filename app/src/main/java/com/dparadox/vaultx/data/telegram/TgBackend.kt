@@ -18,8 +18,11 @@ data class ChatInfo(val id: Long, val title: String, val kind: String, val role:
 /** Common interface so upload/backup/restore code does not care whether Bot API or TDLib is used. */
 interface TgBackend {
     suspend fun getMe(): Result<String>
-    /** [onProgress] receives the number of bytes of [file] sent so far (called from background threads). */
-    suspend fun sendDocument(file: File, caption: String?, onProgress: ((Long) -> Unit)? = null): Result<Sent>
+    /**
+     * [chatId] = channel to send to ("" = the channel selected in settings). [onProgress] receives the number of
+     * bytes of [file] sent so far (called from background threads).
+     */
+    suspend fun sendDocument(file: File, caption: String?, chatId: String = "", onProgress: ((Long) -> Unit)? = null): Result<Sent>
     /** Aborts the upload that is running right now (its sendDocument returns a failure). */
     fun cancelUpload()
     /** Everything uploaded to the destination chat. Bot API cannot read chat history, so it returns a failure. */
@@ -44,7 +47,8 @@ interface TgBackend {
 class TgRouter(private val bot: TelegramApi, private val td: TdlibClient, private val settings: Settings) : TgBackend {
     private suspend fun b(): TgBackend = if (settings.tgMode.first() == "tdlib") td else bot
     override suspend fun getMe() = b().getMe()
-    override suspend fun sendDocument(file: File, caption: String?, onProgress: ((Long) -> Unit)?) = b().sendDocument(file, caption, onProgress)
+    override suspend fun sendDocument(file: File, caption: String?, chatId: String, onProgress: ((Long) -> Unit)?) =
+        b().sendDocument(file, caption, chatId, onProgress)
     // Only one backend can have an upload running, so cancel both.
     override fun cancelUpload() { bot.cancelUpload(); td.cancelUpload() }
     override suspend fun listRemote() = b().listRemote()

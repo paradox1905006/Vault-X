@@ -13,8 +13,8 @@ android {
         applicationId = "com.dparadox.vaultx"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 17
+        versionName = "0.1.16"
         // TDLib ships ~20 MB of native code per CPU type; keep only what phones need.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -110,6 +110,10 @@ dependencies {
 
     // Pure-JVM SSH client used for the localhost.run tunnel fallback (no native binary, uses Android DNS)
     implementation("com.github.mwiede:jsch:0.2.+")
+
+    // Shizuku: optional system file access (Android/data) without root
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("org.tukaani:xz:1.9")

@@ -131,3 +131,46 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 - Restore: runs as a foreground service (works with the app closed), 4 files at a time, joins the parts of big files, skips files that are already restored. Progress, speed, time left and Cancel in the notification panel and at the top of Cloud. Backups and uploads already showed the same in notification + Cloud.
 - Backup safety: Cloud → DB → "Restore from pinned Telegram backup" brings the upload list back after a reinstall; files deleted through the FTP server go to the Vault X recycle bin.
 - Custom domain: Settings → Custom domain (Cloudflare). Needs a Cloudflare tunnel token, a wildcard DNS record (CNAME * → <tunnel id>.cfargotunnel.com) and an API token with Account · Cloudflare Tunnel · Edit. Each link then gets https://random.yourdomain.com (ingress is pushed through the API, one cloudflared process serves all links). New link → Link type: My domain / Free temporary / Local only.
+
+## v0.1.9 changes
+- Several channels at once: Settings / Cloud → Upload destination → Choose / create now has check boxes. Tick one or more channels or groups (and Saved Messages with TDLib); a new channel/group created there is ticked automatically.
+- Folders per channel: Settings → Auto backup lists every ticked channel with its own folders (add several, remove any). Scheduled backup sends the files of a channel's folders to that channel only; the same folder can be added to two channels and goes to both.
+- Stored in the upload database (database v5, tables backup_targets and backup_folders): the channels and folders are part of Export / Import and of the pinned Telegram backup, so "Restore from pinned Telegram backup" brings them back after a reinstall. Settings of older versions (one channel + its folders) are copied in once on first start. "Reset database" keeps the channels and folders.
+- Telegram DB backup (manual and automatic) is uploaded and pinned in every ticked channel; each channel keeps only its newest pin.
+- Cloud tab: with more than one channel, a chip row switches the channel whose files are listed (only the list; manual uploads go to every ticked channel). Queue rows show the target channel; Backup tab shows folders per channel.
+- Manual uploads (Files → upload, image viewer) are queued once per ticked channel, so every file goes to all selected channels.
+- Fixes: duplicate-key crash risk in the Backup / DB lists when the same file is backed up to two channels.
+
+## v0.1.10 changes
+- Fix: text on the AMOLED / Dark theme (Settings, Cloud, lists) was dark on dark when Liquid Glass was on; the app surface now sets the right content colour.
+- Cloud: "Add more channel" button under the upload destination → channels dialog with the phone folders of every channel, add / remove channels (the earlier ones stay). Uploading from Files / Library with more than one channel asks which channels get the files (all ticked by default).
+- Cloud → "Show more" (next to Refresh from channel) opens a full-screen Upload history: uploaded files of every channel, scheduled-backup uploads, waiting / failed items; search and filters by kind and channel.
+- Library (Images / Videos / Audio / APK / Documents / New files / file-type shortcuts): long-press selects, tap toggles, select all, Share link, Upload to Telegram and Delete (recycle bin). Long-press on a folder in the Folders tab opens it with everything selected.
+- Files: while items are selected the floating bottom bar is hidden, so the action bar no longer overlaps it. Scrolling down hides the bottom bar, scrolling up shows it again.
+- Settings → System file access: Root or Shizuku. With it on, Android/data and Android/obb can be listed, opened (copied to cache first), copied, renamed and deleted (permanent) from Files; Android/data and Android/obb chips appear on the Files screen.
+- HTML files always open the system "Open with" pop-up (browser, HTML viewer, text editor ...).
+- Bug fixes: Root/Shizuku commands can no longer hang on a full error pipe; copying/pasting into Android/data picks a free name; the bottom bar shows again when you open another folder; deleting inside Android/data asks first (it is permanent); a symlink inside a shared folder no longer breaks the web listing; upload history respects the navigation bar.
+
+## v0.1.11 changes
+- Settings → System file access → Shizuku: Shizuku forks (apps with another package name) are now detected. Vault X looks for a running Shizuku service first, then for any app that declares the Shizuku API permission or has "shizuku" in its name. "Open Shizuku" opens the fork. Added the QUERY_ALL_PACKAGES permission so the fork is visible on Android 11+.
+- Library (Images / Videos / Audio / APK / Documents / New files / shortcuts): the selection bar now has the same menu as Files: Copy, Cut, Delete, Share link, Upload and More (Select all, Send via other apps, Compress, Rename, Properties, Favorite, Extract here / Extract to). Copy and Cut ask for the target folder.
+- Files and Library share one selection bar component (SelectionActions.kt), so the menus always match.
+- Zip browser: Delete added for the selected items inside a zip.
+- Storage analyzer: deleting an item no longer rescans the whole storage; the row just disappears.
+- Default sort is now Date (newest first) for every folder and file list; folders and files are mixed in Date sort. The Library Folders tab is sorted by newest file. The sort menu shows a check mark on the active mode. Viewer swipe order follows the same date order.
+
+## v0.1.12 changes
+- Vault X can now appear in the Android file picker under "Browse files in other apps" (like Cx File Explorer or MT Manager). It is a read-only DocumentsProvider for the internal storage (Android/data and Android/obb stay hidden). Settings → "File picker for other apps" turns it on; it is off by default and Vault X is not listed while it is off.
+
+## v0.1.13 changes
+- Files: the Paste button now disappears after a successful paste (it used to stay after Copy). A small X next to it clears the clipboard without pasting.
+- Files: select one or more folders while the clipboard has items, and the selection bar shows a Paste button that pastes into every selected folder at once. For Cut, the originals are moved into the last folder and copied into the others.
+
+## v0.1.14 changes
+- Cloud screen: the lists (Files, Queue, Backup, DB) now have room under the floating bottom bar, so the last row is no longer cut off. The Backup tab is one scrollable list.
+- Encrypted upload (Settings → Encrypted upload). Turning it on asks for a password and creates a random 256-bit key, locked with that password in a keystore file (`vaultx-<keyid>.vxkey`, saved to Download/VaultX_Keystore; it can also be shared). From then on every uploaded file, including backups and every part of a big file, is encrypted on the phone (AES-256-GCM, 1 MiB chunks, `VxCrypt`) and uploaded as `name.ext.vxenc`. If the switch is on but no key exists, uploads fail instead of going out unencrypted.
+- New phone: import the database, then Settings → Encrypted upload → Import keystore (pick the .vxkey file, enter the password). Restore (and Open with…) then decrypts `.vxenc` files automatically and saves them under their normal names. Several keystores can be imported; each file records which key it needs.
+- The database backup is not encrypted (it must be importable before the keystore). File names stay visible in the channel; file content does not.
+
+## v0.1.15 changes
+- Cloud screen: quick on/off switch for Encrypted upload inside the upload destination card. Turning it on without a keystore opens Settings, where the password and key are created.

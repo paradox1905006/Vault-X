@@ -37,6 +37,8 @@ import androidx.lifecycle.lifecycleScope
 import com.dparadox.vaultx.CrashLog
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.ui.screens.PrivacyAgreeScreen
+import androidx.compose.ui.graphics.Color
+import com.dparadox.vaultx.ui.theme.LiquidGlassBackdrop
 import com.dparadox.vaultx.ui.theme.VaultXTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -53,12 +55,15 @@ class MainActivity : AppCompatActivity() {
         val sl = (application as VaultXApp).sl
         lockEnabled = runBlocking { sl.settings.appLock.first() }
         locked = lockEnabled
+        lifecycleScope.launch { sl.settings.privMode.collect { com.dparadox.vaultx.data.files.PrivilegedAccess.mode = it } }
         lifecycleScope.launch { sl.settings.appLock.collect { lockEnabled = it; if (!it) locked = false } }
 
         setContent {
             val mode by sl.settings.theme.collectAsState("system")
-            VaultXTheme(mode) {
-                Surface(Modifier.fillMaxSize()) {
+            val liquidGlass by sl.settings.liquidGlass.collectAsState(true)
+            VaultXTheme(mode, liquidGlass) {
+                LiquidGlassBackdrop(enabled = liquidGlass) {
+                Surface(Modifier.fillMaxSize(), color = if (liquidGlass) Color.Transparent else MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
                     val accepted by sl.settings.termsAccepted.collectAsState(null)
                     val scope = rememberCoroutineScope()
                     if (locked) LockScreen { authenticate() } else when (accepted) {
@@ -72,6 +77,7 @@ class MainActivity : AppCompatActivity() {
                             CrashReportDialog()
                         }
                     }
+                }
                 }
             }
         }

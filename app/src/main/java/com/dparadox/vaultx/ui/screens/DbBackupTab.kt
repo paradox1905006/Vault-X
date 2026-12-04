@@ -22,8 +22,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dparadox.vaultx.ServiceLocator
 import com.dparadox.vaultx.data.db.DbBackup
+import com.dparadox.vaultx.data.db.DbReset
 import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.work.BackupScanner
+import com.dparadox.vaultx.work.BackupScheduler
 import com.dparadox.vaultx.work.DbBackupJob
 import com.dparadox.vaultx.work.DbBackupScheduler
 import com.dparadox.vaultx.work.restoreDbFromTelegram
@@ -103,10 +105,13 @@ fun SplitPicker(current: String, onApply: (String) -> Unit) {
 fun DbBackupTab(sl: ServiceLocator) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val uploads by sl.db.tgDao().all().collectAsState(emptyList())
+    val chatId by sl.settings.tgChat.collectAsState("")
+    // Only the files of the selected channel.
+    val uploads by remember(chatId) { sl.db.tgDao().allFor(com.dparadox.vaultx.data.chatKey(chatId)) }.collectAsState(emptyList())
     val queue by sl.db.queueDao().all().collectAsState(emptyList())
     val backupCount by sl.db.backupDao().count().collectAsState(0)
     val autoOn by sl.settings.dbAutoEnabled.collectAsState(false)
+    var confirmReset by remember { mutableStateOf(false) }
     val autoInt by sl.settings.dbAutoInterval.collectAsState("daily")
     var view by rememberSaveable { mutableStateOf(0) }       // 0 uploaded, 1 not uploaded
     var busy by remember { mutableStateOf(false) }
@@ -127,16 +132,45 @@ fun DbBackupTab(sl: ServiceLocator) {
             val r = runCatching {
                 withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { DbBackup.import(sl, it) } ?: error("Cannot read the file") }
             }
-            r.onSuccess { Toast.makeText(ctx, "Imported ${it.uploads} uploaded files and ${it.history} backup records", Toast.LENGTH_LONG).show() }
+            r.onSuccess {
+                BackupScheduler.apply(ctx, sl.settings)
+                Toast.makeText(ctx, "Imported ${it.uploads} uploaded files, ${it.history} backup records, ${it.channels} channels and ${it.folders} folders", Toast.LENGTH_LONG).show()
+            }
                 .onFailure { Toast.makeText(ctx, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset database?") },
+            text = {
+                Text("Clears the upload list, the backup history and the waiting queue of this app, so backups start from zero. The selected channels and their folders stay. " +
+                    "Files in Telegram and on this phone are not deleted.")
+            },
+            confirmButton = {
+                TextButton({
+                    confirmReset = false
+                    scope.launch {
+                        DbReset.run(sl)
+                        Toast.makeText(ctx, "Database reset", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Reset") }
+            },
+            dismissButton = { TextButton({ confirmReset = false }) { Text("Cancel") } }
+        )
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 132.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            OutlinedButton({ confirmReset = true }, enabled = !busy) {
+                Icon(Icons.Rounded.DeleteForever, null); Spacer(Modifier.width(6.dp)); Text("Reset database")
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Upload database", style = MaterialTheme.typography.titleMedium)
+                    Text("Upload database (files, backup history, channels and their folders)", style = MaterialTheme.typography.titleMedium)
                     Text("Uploaded to Telegram: ${uploads.size} files (${FileOps.formatSize(uploads.sumOf { it.fileSize })})")
                     Text("Backed up by schedule: $backupCount files")
                     Text("Not uploaded yet: ${waiting.size} in queue" + (scanned?.let { " + ${it.size} new in backup folders" } ?: ""))
@@ -155,7 +189,10 @@ fun DbBackupTab(sl: ServiceLocator) {
                     busy = true
                     val r = restoreDbFromTelegram(ctx, sl)
                     busy = false
-                    r.onSuccess { Toast.makeText(ctx, "Restored ${it.uploads} uploaded files and ${it.history} backup records from the pinned backup", Toast.LENGTH_LONG).show() }
+                    r.onSuccess {
+                        BackupScheduler.apply(ctx, sl.settings)
+                        Toast.makeText(ctx, "Restored ${it.uploads} uploaded files, ${it.history} backup records, ${it.channels} channels and ${it.folders} folders from the pinned backup", Toast.LENGTH_LONG).show()
+                    }
                         .onFailure { Toast.makeText(ctx, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show() }
                 }
             }, enabled = !busy) {
@@ -171,7 +208,7 @@ fun DbBackupTab(sl: ServiceLocator) {
                     Toast.makeText(ctx, if (r.isSuccess) "Database uploaded to Telegram and pinned" else (r.exceptionOrNull()?.message ?: "Upload failed"), Toast.LENGTH_LONG).show()
                 }
             }, enabled = !busy) {
-                Icon(Icons.Rounded.PushPin, null); Spacer(Modifier.width(6.dp)); Text(if (busy) "Uploading…" else "Upload to Telegram (auto-pin)")
+                Icon(Icons.Rounded.PushPin, null); Spacer(Modifier.width(6.dp)); Text(if (busy) "Uploading…" else "Upload to Telegram (all channels, auto-pin)")
             }
         }
         item {
@@ -199,7 +236,7 @@ fun DbBackupTab(sl: ServiceLocator) {
                 OutlinedButton({
                     scope.launch {
                         busy = true
-                        scanned = BackupScanner.pending(sl).filter { c -> sl.db.queueDao().queuedFp(c.fp) == 0 }
+                        scanned = BackupScanner.pending(sl).filter { c -> sl.db.queueDao().queuedFp(c.fp, c.chat) == 0 }
                         busy = false
                     }
                 }, enabled = !busy) { Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(6.dp)); Text("Scan backup folders") }
@@ -208,7 +245,7 @@ fun DbBackupTab(sl: ServiceLocator) {
                 ListItem(headlineContent = { Text(File(q.path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(q.status + (q.error?.let { " — $it" } ?: "")) })
             }
-            items((scanned ?: emptyList()).take(300), key = { "s" + it.fp }) { c ->
+            items((scanned ?: emptyList()).take(300), key = { "s" + it.chat + "|" + it.fp }) { c ->
                 ListItem(headlineContent = { Text(c.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text("Not backed up yet • ${FileOps.formatSize(c.file.length())}", maxLines = 1) })
             }

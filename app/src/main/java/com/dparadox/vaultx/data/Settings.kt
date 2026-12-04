@@ -25,7 +25,11 @@ class Settings(private val ctx: Context) {
         val backupOn = booleanPreferencesKey("backup_on")
         val backupInt = stringPreferencesKey("backup_interval")
         val folders = stringSetPreferencesKey("backup_folders")
+        val folderMap = stringPreferencesKey("backup_folder_map")
+        val targetsSeeded = booleanPreferencesKey("backup_targets_seeded")
         val theme = stringPreferencesKey("theme")
+        val liquidGlass = booleanPreferencesKey("liquid_glass")
+        val privMode = stringPreferencesKey("priv_mode")
         val lock = booleanPreferencesKey("app_lock")
         val cfPath = stringPreferencesKey("cf_path")
         val shortcuts = stringSetPreferencesKey("custom_shortcuts")
@@ -53,6 +57,8 @@ class Settings(private val ctx: Context) {
         val gdEmail = stringPreferencesKey("gd_email")
         val gdAccounts = stringPreferencesKey("gd_accounts")
         val gdActive = stringPreferencesKey("gd_active")
+        val encOn = booleanPreferencesKey("enc_upload_on")
+        val encRing = stringPreferencesKey("enc_keyring")
     }
 
     private fun <T> f(k: Preferences.Key<T>, d: T): Flow<T> = ctx.vxStore.data.map { it[k] ?: d }
@@ -78,11 +84,33 @@ class Settings(private val ctx: Context) {
     val chargingOnly = f(K.charging, false);            suspend fun setChargingOnly(v: Boolean) = p(K.charging, v)
     val backupEnabled = f(K.backupOn, false);           suspend fun setBackupEnabled(v: Boolean) = p(K.backupOn, v)
     val backupInterval = f(K.backupInt, "daily");       suspend fun setBackupInterval(v: String) = p(K.backupInt, v)
+    /** Old single list of backup folders. Still used as the folder list of a channel until that channel gets its own list. */
     val backupFolders = f(K.folders, emptySet<String>()); suspend fun setBackupFolders(v: Set<String>) = p(K.folders, v)
+    /** Backup folders per channel: chat key -> folders. Each folder is backed up to its own channel. */
+    val backupFolderMap: Flow<Map<String, Set<String>>> = ctx.vxStore.data.map { parseFolderMap(it[K.folderMap]) }
+    suspend fun setBackupFoldersFor(chat: String, folders: Set<String>) {
+        ctx.vxStore.edit { pr ->
+            val m = parseFolderMap(pr[K.folderMap]).toMutableMap()
+            m[chatKey(chat)] = folders
+            pr[K.folderMap] = folderMapJson(m)
+        }
+    }
+    /** Channels and their folders were copied from the old settings into the upload database (done once). */
+    val targetsSeeded = f(K.targetsSeeded, false);      suspend fun setTargetsSeeded(v: Boolean) = p(K.targetsSeeded, v)
     val theme = f(K.theme, "system");                   suspend fun setTheme(v: String) = p(K.theme, v)
+    val liquidGlass = f(K.liquidGlass, true);           suspend fun setLiquidGlass(v: Boolean) = p(K.liquidGlass, v)
+    /** System file access for Android/data & Android/obb: "off", "root" or "shizuku". */
+    val privMode = f(K.privMode, "off");                suspend fun setPrivMode(v: String) = p(K.privMode, v)
     val appLock = f(K.lock, false);                     suspend fun setAppLock(v: Boolean) = p(K.lock, v)
     /** Custom Files shortcuts, each encoded as "createdAt|type|value|label" (type = dir or ext). */
     val shortcuts = f(K.shortcuts, emptySet<String>());   suspend fun setShortcuts(v: Set<String>) = p(K.shortcuts, v)
+    /** Encrypted upload: every uploaded file is encrypted with the active key first. */
+    val encEnabled = f(K.encOn, false);                 suspend fun setEncEnabled(v: Boolean) = p(K.encOn, v)
+    /** Keys for encrypted upload, stored encrypted with the Android Keystore (never in plain text). */
+    val encRing: Flow<com.dparadox.vaultx.security.EncKeyring> = ctx.vxStore.data.map { pr ->
+        com.dparadox.vaultx.security.EncKeyring.fromJson(pr[K.encRing]?.let { runCatching { Crypto.decryptString(it) }.getOrNull() })
+    }
+    suspend fun setEncRing(r: com.dparadox.vaultx.security.EncKeyring) = p(K.encRing, Crypto.encryptString(r.toJson()))
     val cfPath = f(K.cfPath, "");                       suspend fun setCfPath(v: String) = p(K.cfPath, v.trim())
     /** Privacy policy + terms accepted on first launch. */
     val termsAccepted = f(K.terms, false);              suspend fun setTermsAccepted(v: Boolean) = p(K.terms, v)
@@ -156,6 +184,32 @@ class Settings(private val ctx: Context) {
 }
 
 data class GdAccount(val email: String, val refresh: String, val access: String, val expiry: Long)
+
+/** Key of a channel in per-channel settings and in the upload list: "me" for Saved Messages (blank or "me"), else the chat id. */
+fun chatKey(v: String): String = v.trim().let { if (it.isEmpty() || it == "me") "me" else it }
+
+/**
+ * Backup folders of one channel. Until any channel has its own list, the old global list applies to every channel.
+ */
+fun foldersOf(map: Map<String, Set<String>>, legacy: Set<String>, chat: String): Set<String> =
+    map[chatKey(chat)] ?: if (map.isEmpty()) legacy else emptySet()
+
+private fun parseFolderMap(raw: String?): Map<String, Set<String>> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+        val o = org.json.JSONObject(raw)
+        o.keys().asSequence().associateWith { k ->
+            val a = o.getJSONArray(k)
+            (0 until a.length()).map { a.getString(it) }.toSet()
+        }
+    }.getOrDefault(emptyMap())
+}
+
+private fun folderMapJson(m: Map<String, Set<String>>): String {
+    val o = org.json.JSONObject()
+    m.forEach { (k, v) -> o.put(k, org.json.JSONArray(v.toList())) }
+    return o.toString()
+}
 
 private fun parseAccounts(json: String): List<GdAccount> = runCatching {
     val a = org.json.JSONArray(json)

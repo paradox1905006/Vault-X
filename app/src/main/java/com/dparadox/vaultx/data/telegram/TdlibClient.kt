@@ -234,8 +234,8 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         if (meId == 0L) afterReady()
     }
 
-    private suspend fun resolveChat(): Long {
-        val s = settings.tgChat.first().trim()
+    private suspend fun resolveChat(explicit: String = ""): Long {
+        val s = explicit.ifBlank { settings.tgChat.first() }.trim()
         if (s.isBlank() || s == "me") {
             call(TdApi.CreatePrivateChat().apply { userId = meId; force = true })
             return meId
@@ -253,24 +253,26 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         runCatching { ready(); (call(TdApi.GetMe()) as TdApi.User).firstName + " (TDLib)" }
     }
 
-    override suspend fun sendDocument(file: File, caption: String?, onProgress: ((Long) -> Unit)?): Result<Sent> = withContext(Dispatchers.IO) {
+    override suspend fun sendDocument(file: File, caption: String?, chatId: String, onProgress: ((Long) -> Unit)?): Result<Sent> = withContext(Dispatchers.IO) {
         runCatching {
             ready()
             require(file.length() > 0) { "Empty file" }
-            val target = resolveChat()
+            val target = resolveChat(chatId)
+            // Stored as the settings key ("me" for Saved Messages) so the upload list can find it again.
+            val key = com.dparadox.vaultx.data.chatKey(chatId.ifBlank { settings.tgChat.first() })
             val text = (caption ?: file.name).take(1000)
             val content = TdApi.InputMessageDocument().apply {
                 document = TdApi.InputFileLocal(file.path)
                 this.caption = TdApi.FormattedText(text, emptyArray<TdApi.TextEntity>())
             }
-            val temp = call(TdApi.SendMessage().apply { chatId = target; inputMessageContent = content }) as TdApi.Message
+            val temp = call(TdApi.SendMessage().apply { this.chatId = target; inputMessageContent = content }) as TdApi.Message
             sendingChat = target; sendingTemp = temp.id
             val localFileId = (temp.content as? TdApi.MessageDocument)?.document?.document?.id
             if (localFileId != null && onProgress != null) progressFor[localFileId] = onProgress
             try {
                 val done = deferredFor(temp.id).await()
                 val doc = (done.content as TdApi.MessageDocument).document.document
-                Sent(done.id, doc.remote.id, target.toString())
+                Sent(done.id, doc.remote.id, key)
             } finally {
                 pending.remove(temp.id)
                 if (localFileId != null) progressFor.remove(localFileId)
@@ -312,6 +314,7 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         runCatching {
             ready()
             val chat = resolveChat()
+            val key = com.dparadox.vaultx.data.chatKey(settings.tgChat.first())
             val out = ArrayList<RemoteFile>()
             var from = 0L
             var emptyRuns = 0
@@ -328,7 +331,7 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
                     continue
                 }
                 emptyRuns = 0
-                msgs.forEach { m -> remoteOf(m, chat)?.let { out += it } }
+                msgs.forEach { m -> remoteOf(m, chat)?.let { out += it.copy(chatId = key) } }
                 from = msgs.last().id
             }
             out

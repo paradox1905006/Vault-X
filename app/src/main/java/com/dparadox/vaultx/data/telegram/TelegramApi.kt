@@ -131,20 +131,21 @@ class TelegramApi(private val http: OkHttpClient, private val settings: Settings
         }
     }
 
-    override suspend fun sendDocument(file: File, caption: String?, onProgress: ((Long) -> Unit)?): Result<Sent> = withContext(Dispatchers.IO) {
+    override suspend fun sendDocument(file: File, caption: String?, chatId: String, onProgress: ((Long) -> Unit)?): Result<Sent> = withContext(Dispatchers.IO) {
         runCatching {
             val c = conf()
+            val target = chatId.trim().ifBlank { c.chat }
             val limit = if (c.base == "https://api.telegram.org") 50L * 1024 * 1024 else 2000L * 1024 * 1024
             require(file.length() > 0) { "Empty file" }
             require(file.length() <= limit) { "Larger than ${limit / 1048576} MB Bot API limit" }
             val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("chat_id", c.chat)
+                .addFormDataPart("chat_id", target)
                 .addFormDataPart("caption", (caption ?: file.name).take(1000))
                 .addFormDataPart("document", file.name, ProgressBody(file, onProgress))
                 .build()
             val res = call(Request.Builder().url("${c.base}/bot${c.token}/sendDocument").post(body).build(), track = true)
                 .getJSONObject("result")
-            Sent(res.getLong("message_id"), res.getJSONObject("document").getString("file_id"), c.chat)
+            Sent(res.getLong("message_id"), res.getJSONObject("document").getString("file_id"), target)
         }
     }
 

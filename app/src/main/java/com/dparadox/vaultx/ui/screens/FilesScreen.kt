@@ -3,6 +3,7 @@
 package com.dparadox.vaultx.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -42,6 +43,8 @@ import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.data.files.SortMode
 import com.dparadox.vaultx.ui.MainViewModel
 import com.dparadox.vaultx.ui.openFile
+import com.dparadox.vaultx.ui.components.*
+import com.dparadox.vaultx.ui.theme.*
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,7 +61,7 @@ private sealed interface FileDialog {
     data class ExtractTo(val f: File) : FileDialog
 }
 
-private val dateFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+internal val dateFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
 
 @Composable
 fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = viewModel()) {
@@ -70,6 +73,17 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
     var sortMenu by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val sl = remember { (ctx.applicationContext as com.dparadox.vaultx.VaultXApp).sl }
+    var uploadPick by remember { mutableStateOf<List<File>?>(null) }
+    val selecting = vm.selected.isNotEmpty()
+
+    // While items are selected the floating bottom bar is hidden, so the action bar never overlaps it.
+    LaunchedEffect(selecting) { main.forceHideNav = selecting }
+    // a new folder starts at the top of its list, so the bar must be visible again
+    LaunchedEffect(cur?.path) { main.navScrolledAway = false }
+    var confirmPermanent by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { main.forceHideNav = false } }
 
     BackHandler(enabled = cur != null || vm.selected.isNotEmpty()) {
         if (vm.selected.isNotEmpty()) vm.selected = emptySet() else vm.up()
@@ -79,6 +93,15 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
     fun open(f: File) {
         if (f.isDirectory) { vm.go(f); return }
         vm.markOpened(f)
+        if (com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(f)) {
+            // Android/data (Root / Shizuku): copy to the cache first, then open the copy
+            scope.launch {
+                runCatching { vm.pullToCache(f) }
+                    .onSuccess { c -> if (FileOps.isArchive(c)) dialog = FileDialog.Archive(c) else openFile(ctx, nav, c) }
+                    .onFailure { vm.message = it.message ?: "Cannot read this file" }
+            }
+            return
+        }
         if (FileOps.isArchive(f)) dialog = FileDialog.Archive(f) else openFile(ctx, nav, f)
     }
 
@@ -105,7 +128,10 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
                                 IconButton({ sortMenu = true }) { Icon(Icons.Rounded.Sort, "Sort") }
                                 DropdownMenu(sortMenu, { sortMenu = false }) {
                                     SortMode.values().forEach { m ->
-                                        DropdownMenuItem(text = { Text(m.name.lowercase().replaceFirstChar { it.uppercase() }) }, onClick = { vm.sort = m; vm.reload(); sortMenu = false })
+                                        DropdownMenuItem(
+                                            text = { Text(m.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                            trailingIcon = { if (vm.sort == m) Icon(Icons.Rounded.Check, null) },
+                                            onClick = { vm.sort = m; vm.reload(); sortMenu = false })
                                     }
                                     DropdownMenuItem(
                                         text = { Text(if (vm.showHidden) "Hide hidden files" else "Show hidden files") },
@@ -134,8 +160,12 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
 
         // FAB (new folder / file) + paste bar
         if (cur != null && vm.selected.isEmpty()) {
-            Column(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (vm.clip.isNotEmpty()) ExtendedFloatingActionButton(onClick = { vm.paste() }, icon = { Icon(Icons.Rounded.ContentPaste, null) }, text = { Text("Paste ${vm.clip.size}") })
+            val fabBottom by animateDpAsState(if (main.navShown) 112.dp else 16.dp, label = "fab")
+            Column(Modifier.align(Alignment.BottomEnd).padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = fabBottom), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (vm.clip.isNotEmpty()) {
+                    SmallFloatingActionButton(onClick = { vm.clip = emptyList() }) { Icon(Icons.Rounded.Close, "Clear clipboard") }
+                    ExtendedFloatingActionButton(onClick = { vm.paste() }, icon = { Icon(Icons.Rounded.ContentPaste, null) }, text = { Text("Paste ${vm.clip.size}") })
+                }
                 Box {
                     FloatingActionButton(onClick = { menu = true }) { Icon(Icons.Rounded.Add, "New") }
                     DropdownMenu(menu, { menu = false }) {
@@ -149,32 +179,40 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
         // Selection action bar
         if (vm.selected.isNotEmpty()) {
             val sel = vm.selectedFiles()
-            val single = sel.singleOrNull()
-            var more by remember { mutableStateOf(false) }
-            Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp), shape = RoundedCornerShape(28.dp), tonalElevation = 6.dp, shadowElevation = 8.dp) {
-                Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ vm.copyOrCut(false) }) { Icon(Icons.Rounded.ContentCopy, "Copy") }
-                    IconButton({ vm.copyOrCut(true) }) { Icon(Icons.Rounded.ContentCut, "Cut") }
-                    IconButton({ vm.delete() }) { Icon(Icons.Rounded.Delete, "Delete") }
-                    IconButton({ main.shareDraft = sel.map { it.path }; vm.selected = emptySet(); nav.navigate("newlink") }) { Icon(Icons.Rounded.Share, "Share link") }
-                    IconButton({ vm.upload(sel) }) { Icon(Icons.Rounded.CloudUpload, "Upload to Telegram") }
-                    Box {
-                        IconButton({ more = true }) { Icon(Icons.Rounded.MoreVert, "More") }
-                        DropdownMenu(more, { more = false }) {
-                            DropdownMenuItem(text = { Text("Compress…") }, onClick = { more = false; dialog = FileDialog.Compress })
-                            if (single != null) {
-                                DropdownMenuItem(text = { Text("Rename") }, onClick = { more = false; dialog = FileDialog.Rename(single) })
-                                DropdownMenuItem(text = { Text("Properties") }, onClick = { more = false; dialog = FileDialog.Info(single) })
-                                DropdownMenuItem(text = { Text("Favorite / unfavorite") }, onClick = { more = false; vm.toggleFavorite(single) })
-                                if (FileOps.isArchive(single)) DropdownMenuItem(text = { Text("Extract here") }, onClick = { more = false; vm.extract(single) })
-                                if (FileOps.isArchive(single)) DropdownMenuItem(text = { Text("Extract to…") }, onClick = { more = false; dialog = FileDialog.ExtractTo(single) })
-                            }
-                        }
-                    }
-                }
-            }
+            SelectionActionBar(
+                sel,
+                SelectionCallbacks(
+                    onCopy = { vm.copyOrCut(false) },
+                    onCut = { vm.copyOrCut(true) },
+                    onDelete = { if (sel.any { com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(it) }) confirmPermanent = true else vm.delete() },
+                    onShareLink = { main.shareDraft = sel.map { it.path }; vm.selected = emptySet(); nav.navigate("newlink") },
+                    onUpload = { uploadPick = sel },
+                    onCompress = { dialog = FileDialog.Compress },
+                    onRename = { dialog = FileDialog.Rename(it) },
+                    onInfo = { dialog = FileDialog.Info(it) },
+                    onFavorite = { vm.toggleFavorite(it) },
+                    onExtractHere = { vm.extract(it) },
+                    onExtractTo = { dialog = FileDialog.ExtractTo(it) },
+                    onSendVia = { sendViaOtherApps(ctx, sel) },
+                    onSelectAll = { vm.selectAll() },
+                    onPaste = if (vm.clip.isNotEmpty() && sel.all { it.isDirectory }) ({ vm.paste(sel) }) else null
+                ),
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+            )
         }
-        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp))
+        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (selecting) 84.dp else if (main.navShown) 100.dp else 16.dp))
+    }
+
+    if (confirmPermanent) AlertDialog(
+        onDismissRequest = { confirmPermanent = false },
+        title = { Text("Delete permanently?") },
+        text = { Text("Items inside Android/data or Android/obb cannot go to the recycle bin. They are deleted for good.") },
+        confirmButton = { TextButton({ confirmPermanent = false; vm.delete() }) { Text("Delete") } },
+        dismissButton = { TextButton({ confirmPermanent = false }) { Text("Cancel") } }
+    )
+
+    uploadPick?.let { picked ->
+        UploadTargetDialog(sl, picked.size, onDismiss = { uploadPick = null }) { chats -> vm.upload(picked, chats); uploadPick = null }
     }
 
     when (val d = dialog) {
@@ -204,56 +242,81 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
 private fun Dashboard(vm: FilesViewModel, nav: NavController, main: MainViewModel, open: (File) -> Unit) {
     val favs by vm.favorites.collectAsState()
     val recents by vm.recents.collectAsState()
-    LazyColumn(contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val ctx = LocalContext.current
+    val priv by remember { (ctx.applicationContext as com.dparadox.vaultx.VaultXApp).sl.settings.privMode }.collectAsState("off")
+    LazyColumn(contentPadding = PaddingValues(bottom = 132.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Vault X", style = MaterialTheme.typography.headlineMedium)
-            Text("Your Files. Your Cloud. Your Control.", color = MaterialTheme.colorScheme.outline)
+            VxTopAppBar(
+                subtitle = "Your Files. Your Cloud.",
+                onSettings = { nav.navigate("settings") }
+            )
         }
-        items(vm.volumes) { v -> StorageCard(v) { vm.go(v.root) } }
+        items(vm.volumes) { v ->
+            Box(Modifier.padding(horizontal = VxSpace.screen)) {
+                StorageCard(v, onBrowse = { vm.go(v.root) }, onCloud = { main.tab = 1 }, onShare = { main.tab = 2 })
+            }
+        }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(contentPadding = PaddingValues(horizontal = VxSpace.screen), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { AssistChip({ nav.navigate("trash") }, { Text("Recycle bin") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) }) }
                 item { AssistChip({ nav.navigate("analyzer") }, { Text("Storage analyzer") }, leadingIcon = { Icon(Icons.Rounded.PieChart, null) }) }
                 item { AssistChip({ nav.navigate("vault") }, { Text("Secret vault") }, leadingIcon = { Icon(Icons.Rounded.Lock, null) }) }
                 item { AssistChip({ main.tab = 2 }, { Text("Share link") }, leadingIcon = { Icon(Icons.Rounded.Share, null) }) }
+                if (priv != "off") {
+                    val root = vm.storageRoot()
+                    item { AssistChip({ vm.go(File(root, "Android/data")) }, { Text("Android/data") }, leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, null) }) }
+                    item { AssistChip({ vm.go(File(root, "Android/obb")) }, { Text("Android/obb") }, leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, null) }) }
+                }
             }
         }
-        item { QuickAccess(vm, nav) }
+        item { Box(Modifier.padding(horizontal = VxSpace.screen)) { QuickAccess(vm, nav) } }
         val favFiles = favs.map { File(it.path) }.filter { it.exists() }
         if (favFiles.isNotEmpty()) {
-            item { Text("Favorites", style = MaterialTheme.typography.titleMedium) }
+            item { VxSectionLabel("Favorites", Modifier.padding(horizontal = VxSpace.screen)) }
             items(favFiles, key = { "f" + it.path }) { f -> FileRow(f, false, false, { open(f) }, {}) }
         }
         val recFiles = recents.map { File(it.path) }.filter { it.exists() }
         if (recFiles.isNotEmpty()) {
-            item { Text("Recent", style = MaterialTheme.typography.titleMedium) }
+            item { VxSectionLabel("Recent", Modifier.padding(horizontal = VxSpace.screen)) }
             items(recFiles, key = { "r" + it.path }) { f -> FileRow(f, false, false, { open(f) }, {}) }
         }
     }
 }
 
 @Composable
-private fun StorageCard(v: FileOps.Volume, onClick: () -> Unit) {
+private fun StorageCard(v: FileOps.Volume, onBrowse: () -> Unit, onCloud: () -> Unit, onShare: () -> Unit) {
     val used = ((v.total - v.free).toFloat() / v.total.coerceAtLeast(1)).coerceIn(0f, 1f)
     val anim by animateFloatAsState(used, tween(900), label = "storage")
-    val color = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.surfaceVariant
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(76.dp), Alignment.Center) {
+    VxHeroCard(modifier = Modifier.clickable(onClick = onBrowse)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(92.dp), Alignment.Center) {
                 Canvas(Modifier.fillMaxSize().padding(6.dp)) {
                     val stroke = Stroke(10.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(track, 0f, 360f, false, style = stroke, size = Size(size.width, size.height))
-                    drawArc(color, -90f, 360f * anim, false, style = stroke, size = Size(size.width, size.height))
+                    drawArc(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f), 0f, 360f, false, style = stroke, size = Size(size.width, size.height))
+                    drawArc(
+                        brush = androidx.compose.ui.graphics.Brush.sweepGradient(
+                            listOf(androidx.compose.ui.graphics.Color.White, androidx.compose.ui.graphics.Color(0xFF7CCBFF), androidx.compose.ui.graphics.Color.White)
+                        ),
+                        startAngle = -90f, sweepAngle = 360f * anim, useCenter = false, style = stroke, size = Size(size.width, size.height)
+                    )
                 }
-                Text("${(anim * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("${(anim * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, color = androidx.compose.ui.graphics.Color.White)
+                    Text("used", style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f))
+                }
             }
-            Spacer(Modifier.width(16.dp))
-            Column {
-                Text(v.name, style = MaterialTheme.typography.titleMedium)
-                Text("${FileOps.formatSize(v.total - v.free)} used of ${FileOps.formatSize(v.total)}")
-                Text("${FileOps.formatSize(v.free)} free", color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.width(VxSpace.lg))
+            Column(Modifier.weight(1f)) {
+                Text(v.name.uppercase(), style = VxOverline, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f))
+                Text(FileOps.formatSize(v.total - v.free), style = MaterialTheme.typography.headlineMedium, color = androidx.compose.ui.graphics.Color.White, maxLines = 1)
+                Text("${FileOps.formatSize(v.free)} free of ${FileOps.formatSize(v.total)}", style = MaterialTheme.typography.bodySmall, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.80f))
             }
+        }
+        Spacer(Modifier.height(VxSpace.lg))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(VxSpace.sm)) {
+            VxHeroSolidButton("Browse", Icons.Rounded.FolderOpen, onBrowse, Modifier.weight(1f), stacked = true)
+            VxHeroGlassButton("Cloud", Icons.Rounded.CloudUpload, onCloud, Modifier.weight(1f), stacked = true)
+            VxHeroGlassButton("Share", Icons.Rounded.Share, onShare, Modifier.weight(1f), stacked = true)
         }
     }
 }
@@ -309,7 +372,7 @@ fun InputDialog(title: String, initial: String, onDismiss: () -> Unit, onOk: (St
 }
 
 @Composable
-private fun CompressDialog(onDismiss: () -> Unit, onOk: (String, String) -> Unit) {
+internal fun CompressDialog(onDismiss: () -> Unit, onOk: (String, String) -> Unit) {
     var name by remember { mutableStateOf("archive") }
     var fmt by remember { mutableStateOf("zip") }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Compress") },
@@ -326,7 +389,7 @@ private fun CompressDialog(onDismiss: () -> Unit, onOk: (String, String) -> Unit
 }
 
 @Composable
-private fun InfoDialog(f: File, onDismiss: () -> Unit, onExtract: () -> Unit) {
+internal fun InfoDialog(f: File, onDismiss: () -> Unit, onExtract: () -> Unit) {
     var size by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(f) { size = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FileOps.size(f) } }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(f.name) },
@@ -356,12 +419,17 @@ private fun parseCustom(raw: String): Custom? {
 @Composable
 private fun QuickTile(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color,
                       modifier: Modifier, onClick: () -> Unit, onLong: (() -> Unit)? = null) {
-    Card(modifier = modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
-        }
+    val shape = RoundedCornerShape(VxRadius.Tile)
+    Column(
+        modifier = modifier
+            .liquidGlassSurface(shape = shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(vertical = 14.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        VxIconTile(icon = icon, tint = tint, size = 40.dp)
+        Spacer(Modifier.height(8.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

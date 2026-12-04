@@ -66,20 +66,25 @@ object FileOps {
     }
 
     fun list(dir: File, hidden: Boolean, sort: SortMode): List<File> {
-        val all = dir.listFiles()?.toList().orEmpty().filter { hidden || !it.name.startsWith(".") }
+        var raw = dir.listFiles()?.toList().orEmpty()
+        // Android/data & Android/obb look empty to normal apps; Root / Shizuku can read them.
+        if (raw.isEmpty() && PrivilegedAccess.shouldUse(dir)) raw = runCatching { PrivilegedAccess.list(dir) }.getOrDefault(emptyList())
+        val all = raw.filter { hidden || !it.name.startsWith(".") }
         val cmp: Comparator<File> = when (sort) {
             SortMode.NAME -> compareBy<File> { it.name.lowercase() }
             SortMode.SIZE -> compareByDescending<File> { it.length() }
             SortMode.DATE -> compareByDescending<File> { it.lastModified() }
             SortMode.TYPE -> compareBy<File>({ it.extension.lowercase() }, { it.name.lowercase() })
         }
-        return all.sortedWith(compareByDescending<File> { it.isDirectory }.then(cmp))
+        // Date sort mixes folders and files (newest first); the other modes keep folders on top.
+        return if (sort == SortMode.DATE) all.sortedWith(cmp.then(compareBy<File> { it.name.lowercase() }))
+        else all.sortedWith(compareByDescending<File> { it.isDirectory }.then(cmp))
     }
 
     /** Files of the same kind in the same folder (used for swipe / next-previous in viewers and players). */
     fun siblings(f: File, k: FileKind): List<File> {
         val p = f.parentFile ?: return listOf(f)
-        val l = list(p, true, SortMode.NAME).filter { kind(it) == k }
+        val l = list(p, true, SortMode.DATE).filter { kind(it) == k }
         return if (l.any { it.path == f.path }) l else listOf(f)
     }
 
@@ -87,6 +92,15 @@ object FileOps {
         root.walkTopDown().filter { it != root && it.name.contains(q, ignoreCase = true) }.take(limit).toList()
 
     fun unique(dir: File, name: String): File {
+        // Android/data & Android/obb: java.io cannot see what is there, so ask Root / Shizuku for the names
+        if (PrivilegedAccess.shouldUse(dir)) {
+            val taken = runCatching { PrivilegedAccess.list(dir).map { it.name }.toSet() }.getOrDefault(emptySet())
+            var n = name; var i = 1
+            val base = name.substringBeforeLast('.', name)
+            val ext = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
+            while (n in taken) { n = "$base ($i)$ext"; i++ }
+            return File(dir, n)
+        }
         var t = File(dir, name)
         if (!t.exists()) return t
         val base = name.substringBeforeLast('.', name)
@@ -96,13 +110,16 @@ object FileOps {
         return t
     }
 
-    fun size(f: File): Long = if (f.isFile) f.length() else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun size(f: File): Long = if (PrivilegedAccess.shouldUse(f) && !f.isFile) runCatching { PrivilegedAccess.exec("du -sk '" + f.path.replace("'", "'\\''") + "'").substringBefore('\t').trim().toLong() * 1024 }.getOrDefault(0L)
+        else if (f.isFile) f.length() else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     fun copyTo(src: File, dst: File) {
+        if (PrivilegedAccess.shouldUse(src) || PrivilegedAccess.shouldUse(dst)) { PrivilegedAccess.copy(src, dst); return }
         if (src.isDirectory) src.copyRecursively(dst, overwrite = false) else src.copyTo(dst, overwrite = false)
     }
 
     fun moveTo(src: File, dst: File) {
+        if (PrivilegedAccess.shouldUse(src) || PrivilegedAccess.shouldUse(dst)) { PrivilegedAccess.move(src, dst); return }
         if (src.renameTo(dst)) return
         copyTo(src, dst)
         src.deleteRecursively()

@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 
 package com.dparadox.vaultx.ui.screens
 
@@ -7,7 +7,10 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -31,8 +34,10 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.ui.MainViewModel
 import com.dparadox.vaultx.ui.openFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -136,13 +141,19 @@ private class FolderGroup(val path: String, val files: List<File>) {
 }
 
 @Composable
-fun LibraryScreen(key: String, nav: NavController) {
+fun LibraryScreen(key: String, nav: NavController, main: MainViewModel) {
     val ctx = LocalContext.current
+    val sl = remember { (ctx.applicationContext as com.dparadox.vaultx.VaultXApp).sl }
+    val scope = rememberCoroutineScope()
     val spec = remember(key) { libSpec(key) }
     var tick by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var tab by rememberSaveable(key) { mutableStateOf(if (key == "recent") 1 else 0) }
     var openFolder by rememberSaveable(key) { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var uploadPick by remember { mutableStateOf<List<File>?>(null) }
+    val selecting = selected.isNotEmpty()
 
     val files by produceState(emptyList<File>(), key, tick) {
         loading = true
@@ -151,19 +162,89 @@ fun LibraryScreen(key: String, nav: NavController) {
     }
     val folders = remember(files) {
         files.groupBy { it.parentFile?.path ?: "" }.map { FolderGroup(it.key, it.value) }
-            .sortedBy { it.name.lowercase() }
+            .sortedByDescending { g -> g.files.maxOfOrNull { it.lastModified() } ?: 0L }
     }
+    val folderPath = openFolder
+    val visible = remember(files, folderPath, tab) {
+        if (folderPath != null) files.filter { (it.parentFile?.path ?: "") == folderPath } else if (tab == 1) files else emptyList()
+    }
+    fun toggle(f: File) { selected = if (f.path in selected) selected - f.path else selected + f.path }
+    fun selectedFiles(): List<File> = files.filter { it.path in selected }
 
-    BackHandler(enabled = openFolder != null) { openFolder = null }
+    var busy by remember { mutableStateOf(false) }
+    var transfer by remember { mutableStateOf<Pair<Boolean, List<File>>?>(null) }   // (isMove, files) waiting for a target folder
+    var renameFile by remember { mutableStateOf<File?>(null) }
+    var infoFile by remember { mutableStateOf<File?>(null) }
+    var extractToFile by remember { mutableStateOf<File?>(null) }
+    var compressing by remember { mutableStateOf<List<File>?>(null) }
+
+    /** Runs a file operation off the main thread. [block] returns the paths MediaStore should rescan. */
+    fun runOp(ok: String, block: () -> List<String>) {
+        scope.launch {
+            busy = true
+            val r = withContext(Dispatchers.IO) { runCatching(block) }
+            r.getOrNull()?.let { scanMedia(ctx, it) }
+            busy = false; selected = emptySet(); tick++
+            android.widget.Toast.makeText(ctx, r.fold({ ok }, { "Failed: ${it.message}" }), android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun extractInto(f: File, dir: File) = runOp("Extracted") {
+        val base = f.name.removeSuffix(".tar.gz").removeSuffix(".tgz").substringBeforeLast('.')
+        val out = FileOps.unique(dir, base)
+        FileOps.extract(f, out)
+        out.walkTopDown().filter { it.isFile }.map { it.path }.take(200).toList()
+    }
+    val storageRoot = remember { Environment.getExternalStorageDirectory() }
+
+    BackHandler(enabled = selecting || openFolder != null) { if (selecting) selected = emptySet() else openFolder = null }
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(openFolder?.let { File(it).name } ?: spec.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            navigationIcon = {
-                IconButton({ if (openFolder != null) openFolder = null else nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") }
+            title = {
+                if (selecting) Text("${selected.size} selected")
+                else Text(openFolder?.let { File(it).name } ?: spec.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
-            actions = { IconButton({ tick++ }) { Icon(Icons.Rounded.Refresh, "Refresh") } }
+            navigationIcon = {
+                IconButton({ if (selecting) selected = emptySet() else if (openFolder != null) openFolder = null else nav.popBackStack() }) {
+                    Icon(if (selecting) Icons.Rounded.Close else Icons.Rounded.ArrowBack, if (selecting) "Clear selection" else "Back")
+                }
+            },
+            actions = {
+                if (selecting) {
+                    IconButton({ selected = visible.map { it.path }.toSet() }) { Icon(Icons.Rounded.SelectAll, "Select all") }
+                } else IconButton({ tick++ }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+            }
         )
+    }, bottomBar = {
+        if (selecting) {
+            val sel = selectedFiles()
+            SelectionActionBar(
+                sel,
+                SelectionCallbacks(
+                    onCopy = { transfer = false to sel },
+                    onCut = { transfer = true to sel },
+                    onDelete = { confirmDelete = true },
+                    onShareLink = { main.shareDraft = sel.map { it.path }; selected = emptySet(); nav.navigate("newlink") },
+                    onUpload = { uploadPick = sel },
+                    onCompress = { compressing = sel },
+                    onRename = { renameFile = it },
+                    onInfo = { infoFile = it },
+                    onFavorite = { f ->
+                        scope.launch(Dispatchers.IO) {
+                            val dao = sl.db.favDao()
+                            if (dao.isFav(f.path) > 0) dao.removeFav(f.path)
+                            else dao.addFav(com.dparadox.vaultx.data.db.Favorite(f.path, System.currentTimeMillis()))
+                        }
+                        selected = emptySet()
+                    },
+                    onExtractHere = { f -> f.parentFile?.let { extractInto(f, it) } },
+                    onExtractTo = { extractToFile = it },
+                    onSendVia = { sendViaOtherApps(ctx, sel) },
+                    onSelectAll = { selected = visible.map { it.path }.toSet() }
+                ),
+                Modifier.navigationBarsPadding().padding(12.dp)
+            )
+        }
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (openFolder == null) {
@@ -172,25 +253,90 @@ fun LibraryScreen(key: String, nav: NavController) {
                     Tab(tab == 1, { tab = 1 }, text = { Text("All (${files.size})") })
                 }
             }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             val open: (File) -> Unit = { openFile(ctx, nav, it, files) }
-            val folderPath = openFolder
             when {
-                folderPath != null -> FileCollection(files.filter { (it.parentFile?.path ?: "") == folderPath }, spec, loading, open)
-                tab == 0 -> FolderList(folders, loading) { openFolder = it.path }
-                else -> FileCollection(files, spec, loading, open)
+                folderPath != null -> FileCollection(visible, spec, loading, selected, open, ::toggle)
+                tab == 0 -> FolderList(folders, loading, { openFolder = it.path }) { g ->
+                    // long press on a folder: open it with all its files selected
+                    openFolder = g.path; selected = g.files.map { it.path }.toSet()
+                }
+                else -> FileCollection(files, spec, loading, selected, open, ::toggle)
             }
         }
     }
+
+    uploadPick?.let { picked ->
+        UploadTargetDialog(sl, picked.size, onDismiss = { uploadPick = null }) { chats ->
+            scope.launch { com.dparadox.vaultx.work.Uploads.enqueue(ctx, sl, picked, chats) }
+            android.widget.Toast.makeText(ctx, "Queued ${picked.size} item(s) for Telegram", android.widget.Toast.LENGTH_SHORT).show()
+            uploadPick = null; selected = emptySet()
+        }
+    }
+    transfer?.let { (isMove, fs) ->
+        FolderPickerDialog(fs.firstOrNull()?.parentFile ?: storageRoot, storageRoot, { transfer = null }) { dest ->
+            transfer = null
+            runOp(if (isMove) "Moved ${fs.size} item(s) to ${dest.path}" else "Copied ${fs.size} item(s) to ${dest.path}") {
+                val touched = mutableListOf<String>()
+                fs.forEach { f ->
+                    require(!(f.isDirectory && (dest.canonicalPath == f.canonicalPath || dest.canonicalPath.startsWith(f.canonicalPath + File.separator)))) { "Cannot put a folder into itself" }
+                    if (isMove && f.parentFile?.canonicalPath == dest.canonicalPath) return@forEach
+                    val t = FileOps.unique(dest, f.name)
+                    if (isMove) FileOps.moveTo(f, t) else FileOps.copyTo(f, t)
+                    touched += t.path
+                    if (isMove) touched += f.path
+                }
+                touched
+            }
+        }
+    }
+    renameFile?.let { f ->
+        InputDialog("Rename", f.name, { renameFile = null }) { name ->
+            renameFile = null
+            runOp("Renamed") {
+                val t = File(f.parentFile, name)
+                require(!t.exists()) { "Name already exists" }
+                require(f.renameTo(t)) { "Rename failed" }
+                listOf(t.path, f.path)
+            }
+        }
+    }
+    infoFile?.let { f -> InfoDialog(f, { infoFile = null }, onExtract = { infoFile = null; f.parentFile?.let { extractInto(f, it) } }) }
+    extractToFile?.let { f ->
+        FolderPickerDialog(f.parentFile ?: storageRoot, storageRoot, { extractToFile = null }) { dest -> extractToFile = null; extractInto(f, dest) }
+    }
+    compressing?.let { fs ->
+        CompressDialog({ compressing = null }) { fmt, name ->
+            compressing = null
+            runOp("Compressed") {
+                val dir = fs.first().parentFile ?: storageRoot
+                val out = FileOps.unique(dir, "$name.$fmt")
+                FileOps.compress(fs, out, fmt)
+                listOf(out.path)
+            }
+        }
+    }
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Delete ${selected.size} file(s)?") },
+        text = { Text("They go to the recycle bin.") },
+        confirmButton = {
+            TextButton({
+                val fs = selectedFiles(); confirmDelete = false; selected = emptySet()
+                scope.launch { fs.forEach { runCatching { sl.trash.trash(it) } }; tick++ }
+            }) { Text("Delete") }
+        },
+        dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } }
+    )
 }
 
 @Composable
-private fun FolderList(folders: List<FolderGroup>, loading: Boolean, onOpen: (FolderGroup) -> Unit) {
+private fun FolderList(folders: List<FolderGroup>, loading: Boolean, onOpen: (FolderGroup) -> Unit, onLong: (FolderGroup) -> Unit) {
     if (folders.isEmpty()) { EmptyHint(loading); return }
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         items(folders, key = { it.path }) { g ->
             ListItem(
-                modifier = Modifier.clickable { onOpen(g) },
+                modifier = Modifier.combinedClickable(onClick = { onOpen(g) }, onLongClick = { onLong(g) }),
                 headlineContent = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text("${g.files.size} item(s) • ${g.path}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingContent = { FileThumb(g.files.first(), 44) }
@@ -200,19 +346,32 @@ private fun FolderList(folders: List<FolderGroup>, loading: Boolean, onOpen: (Fo
 }
 
 @Composable
-private fun FileCollection(files: List<File>, spec: LibSpec, loading: Boolean, onOpen: (File) -> Unit) {
+private fun FileCollection(
+    files: List<File>, spec: LibSpec, loading: Boolean, selected: Set<String>,
+    onOpen: (File) -> Unit, onToggle: (File) -> Unit
+) {
     if (files.isEmpty()) { EmptyHint(loading); return }
+    val selecting = selected.isNotEmpty()
+    // tap opens the file, or toggles it while something is selected; long press starts / extends the selection
+    val click: (File) -> Unit = { if (selecting) onToggle(it) else onOpen(it) }
     if (spec.grid) {
         LazyVerticalGrid(
             GridCells.Adaptive(104.dp), contentPadding = PaddingValues(8.dp, 8.dp, 8.dp, 24.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             gridItems(files, key = { it.path }) { f ->
-                Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(14.dp)).clickable { onOpen(f) }) {
+                val on = f.path in selected
+                Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = { click(f) }, onLongClick = { onToggle(f) })) {
                     AsyncImage(f, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     if (spec.kind == "video") Icon(
                         Icons.Rounded.PlayCircle, null, Modifier.align(Alignment.Center).size(28.dp),
                         tint = androidx.compose.ui.graphics.Color.White
+                    )
+                    if (on) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)))
+                    if (selecting) Icon(
+                        if (on) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+                        Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp),
+                        tint = if (on) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.White
                     )
                 }
             }
@@ -220,11 +379,14 @@ private fun FileCollection(files: List<File>, spec: LibSpec, loading: Boolean, o
     } else {
         LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
             items(files, key = { it.path }) { f ->
+                val on = f.path in selected
                 ListItem(
-                    modifier = Modifier.clickable { onOpen(f) },
+                    modifier = Modifier.combinedClickable(onClick = { click(f) }, onLongClick = { onToggle(f) }),
                     headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text("${FileOps.formatSize(f.length())} • ${f.parent.orEmpty()}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingContent = { FileThumb(f, 44) }
+                    leadingContent = { FileThumb(f, 44) },
+                    trailingContent = { if (selecting) Checkbox(on, null) },
+                    colors = ListItemDefaults.colors(containerColor = if (on) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                 )
             }
         }

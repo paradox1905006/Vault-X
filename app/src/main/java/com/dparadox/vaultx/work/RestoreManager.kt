@@ -15,6 +15,8 @@ import com.dparadox.vaultx.ServiceLocator
 import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.db.TgUpload
 import com.dparadox.vaultx.data.files.FileOps
+import com.dparadox.vaultx.security.VxCrypt
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +121,9 @@ object RestoreManager {
         val units = buildUnits(items)
         tracker.beginAggregate("Restoring", units.size, items.sumOf { it.fileSize })
         val root = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "VaultX_Restore")
+        // Encrypted uploads (name.ext.vxenc) are decrypted with the keys of this phone and saved under their normal name.
+        val ring = sl.settings.encRing.first()
+        val keyFor: (String) -> ByteArray? = { ring.keyFor(it) }
         val gate = Semaphore(4)
         val ok = AtomicInteger(0)
         val fail = AtomicInteger(0)
@@ -126,29 +131,43 @@ object RestoreManager {
 
         suspend fun single(u: TgUpload) {
             val dir = File(root, safePath(u.folderPath))
-            val name = safePath(u.fileName).replace("/", "_").ifBlank { "file" }
+            val rawName = safePath(u.fileName).replace("/", "_").ifBlank { "file" }
+            val enc = VxCrypt.isEncryptedName(rawName)
+            val name = if (enc) VxCrypt.plainName(rawName).ifBlank { "file" } else rawName
+            val expected = if (enc) VxCrypt.plainSize(u.fileSize) else u.fileSize
             dir.mkdirs()
             val target = File(dir, name)
             tracker.nameNow(name)
-            if (target.exists() && u.fileSize > 0 && target.length() == u.fileSize) { tracker.addBytes(u.fileSize); ok.incrementAndGet(); tracker.unitDone(); return }
+            if (target.exists() && expected > 0 && target.length() == expected) { tracker.addBytes(u.fileSize); ok.incrementAndGet(); tracker.unitDone(); return }
             val tmp = File(dir, "$name.vxtmp")
+            val dl = if (enc) File(dir, "$name.enc.vxtmp") else tmp
             var last = 0L
-            val r = sl.telegram.download(u.fileId, tmp) { cur -> tracker.addBytes(cur - last); last = cur }
+            val r = sl.telegram.download(u.fileId, dl) { cur -> tracker.addBytes(cur - last); last = cur }
             r.onSuccess {
+                if (enc) {
+                    val d = runCatching { VxCrypt.decryptFile(dl, tmp, keyFor) }
+                    dl.delete()
+                    if (d.isFailure) {
+                        tmp.delete(); fail.incrementAndGet(); lastError = d.exceptionOrNull()?.message ?: "decrypt failed"
+                        return@onSuccess
+                    }
+                }
                 val final = if (target.exists()) FileOps.unique(dir, name) else target
                 if (tmp.renameTo(final)) ok.incrementAndGet() else { fail.incrementAndGet(); lastError = "Cannot save $name" }
-            }.onFailure { tmp.delete(); fail.incrementAndGet(); lastError = it.message ?: "download failed" }
+            }.onFailure { dl.delete(); tmp.delete(); fail.incrementAndGet(); lastError = it.message ?: "download failed" }
             tracker.unitDone()
         }
 
         suspend fun group(g: Unit_.Group) {
             val dir = File(root, safePath(g.folder))
-            val name = safePath(g.base).replace("/", "_").ifBlank { "file" }
+            val rawName = safePath(g.base).replace("/", "_").ifBlank { "file" }
+            val enc = VxCrypt.isEncryptedName(rawName)
+            val name = if (enc) VxCrypt.plainName(rawName).ifBlank { "file" } else rawName
             dir.mkdirs()
-            val total = g.parts.sumOf { it.fileSize }
+            val total = if (enc) g.parts.sumOf { VxCrypt.plainSize(it.fileSize) } else g.parts.sumOf { it.fileSize }
             val target = File(dir, name)
             tracker.nameNow("$name (${g.parts.size} parts)")
-            if (target.exists() && target.length() == total) { tracker.addBytes(total); ok.incrementAndGet(); tracker.unitDone(); return }
+            if (target.exists() && target.length() == total) { tracker.addBytes(g.parts.sumOf { it.fileSize }); ok.incrementAndGet(); tracker.unitDone(); return }
             val tmp = File(dir, "$name.vxtmp")
             val partDir = File(ctx.cacheDir, "restore").apply { mkdirs() }
             var failed: String? = null
@@ -159,7 +178,11 @@ object RestoreManager {
                         var last = 0L
                         val r = sl.telegram.download(p.fileId, pf) { cur -> tracker.addBytes(cur - last); last = cur }
                         if (r.isFailure) { failed = r.exceptionOrNull()?.message ?: "part download failed"; break }
-                        pf.inputStream().use { it.copyTo(out, 256 * 1024) }
+                        if (enc) {
+                            // every part is its own encrypted file: decrypt it straight into the joined file
+                            val d = runCatching { pf.inputStream().buffered(256 * 1024).use { VxCrypt.decryptStream(it, out, keyFor) } }
+                            if (d.isFailure) { failed = d.exceptionOrNull()?.message ?: "decrypt failed"; pf.delete(); break }
+                        } else pf.inputStream().use { it.copyTo(out, 256 * 1024) }
                         pf.delete()
                     }
                 }

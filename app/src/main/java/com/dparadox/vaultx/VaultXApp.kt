@@ -12,6 +12,8 @@ import com.dparadox.vaultx.data.Settings
 import com.dparadox.vaultx.data.db.AppDatabase
 import com.dparadox.vaultx.data.db.MIGRATION_1_2
 import com.dparadox.vaultx.data.db.MIGRATION_2_3
+import com.dparadox.vaultx.data.db.MIGRATION_3_4
+import com.dparadox.vaultx.data.db.MIGRATION_4_5
 import com.dparadox.vaultx.data.files.TrashRepo
 import com.dparadox.vaultx.data.telegram.TdlibClient
 import com.dparadox.vaultx.data.telegram.TelegramApi
@@ -31,7 +33,7 @@ import java.util.concurrent.TimeUnit
 class ServiceLocator(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db: AppDatabase = Room.databaseBuilder(app, AppDatabase::class.java, "vaultx.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .fallbackToDestructiveMigration().build()
     /** Live upload progress (speed, time left) for the Cloud dashboard and the notification. */
     val transfers = TransferTracker()
@@ -59,6 +61,8 @@ class VaultXApp : Application(), ImageLoaderFactory {
         super.onCreate()
         CrashLog.install(this)
         sl = ServiceLocator(this)
+        // Channels + folders now live in the upload database: copy the old settings once.
+        sl.scope.launch(Dispatchers.IO) { runCatching { com.dparadox.vaultx.data.db.BackupTargets.ensureSeeded(sl) } }
         val tdFlag = java.io.File(filesDir, "td_starting.flag")
         val tdWiped = java.io.File(filesDir, "td_wiped.flag")
         if (tdFlag.exists()) {

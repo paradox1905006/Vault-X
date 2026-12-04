@@ -5,18 +5,43 @@ import android.content.Context
 import android.content.Intent
 import android.util.Base64
 import android.widget.Toast
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Handyman
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Handyman
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -31,6 +56,7 @@ import com.dparadox.vaultx.VaultXApp
 import com.dparadox.vaultx.data.files.FileKind
 import com.dparadox.vaultx.data.files.FileOps
 import com.dparadox.vaultx.ui.screens.*
+import com.dparadox.vaultx.ui.theme.*
 import java.io.File
 
 /** UI state that survives process death (Android may kill the app while it is in the background). */
@@ -45,6 +71,12 @@ class MainViewModel(private val state: SavedStateHandle) : ViewModel() {
     var mediaTab: Int
         get() = _media.intValue
         set(v) { _media.intValue = v; state["mediaTab"] = v }
+    /** Set by a screen (Files while items are selected) to hide the floating bottom bar completely. */
+    var forceHideNav by mutableStateOf(false)
+    /** True while the floating bottom bar is on screen (screens use it to keep buttons clear of the bar). */
+    var navShown by mutableStateOf(true)
+    /** Bar hidden because the list was scrolled down; screens call showNav() when their content changes (new folder, ...). */
+    var navScrolledAway by mutableStateOf(false)
     var shareDraft: List<String>?
         get() = _draft.value
         set(v) { _draft.value = v; state["draft"] = v?.let { ArrayList(it) } }
@@ -92,6 +124,8 @@ fun openFile(ctx: Context, nav: NavController, f: File, queue: List<File>? = nul
     val kind = FileOps.kind(f)
     ViewerQueue.files = if (queue != null && kind in setOf(FileKind.IMAGE, FileKind.VIDEO, FileKind.AUDIO)) queue.filter { FileOps.kind(it) == kind } else emptyList()
     if (f.extension.equals("zip", true)) { nav.navigate("zip/${Nav.enc(f.path)}"); return }
+    // HTML: always show the system "Open with" pop-up (browser, HTML viewer, text editor ...)
+    if (f.extension.lowercase() in setOf("html", "htm", "xhtml")) { openWithChooser(ctx, f); return }
     if (FileOps.kind(f) == FileKind.AUDIO) {
         val sl = (ctx.applicationContext as VaultXApp).sl
         val list = ViewerQueue.listFor(f.path) ?: FileOps.siblings(f, FileKind.AUDIO)
@@ -113,6 +147,7 @@ fun AppRoot() {
     val arg = listOf(navArgument("p") { type = NavType.StringType })
     NavHost(nav, "main") {
         composable("main") { MainScaffold(nav, main) }
+        composable("settings") { SettingsScreen(nav) }
         composable("image/{p}", arg) { ImageScreen(Nav.dec(it.arguments?.getString("p")), nav) }
         composable("player/{p}", arg) { PlayerScreen(Nav.dec(it.arguments?.getString("p")), nav) }
         composable("pdf/{p}", arg) { PdfScreen(Nav.dec(it.arguments?.getString("p")), nav) }
@@ -129,42 +164,128 @@ fun AppRoot() {
         composable("newlink") { NewLinkScreen(nav, main) }
         composable("media") { MediaScreen(nav, main) }
         composable("zip/{p}", arg) { ZipBrowserScreen(Nav.dec(it.arguments?.getString("p")), nav) }
-        composable("library/{p}", arg) { LibraryScreen(Nav.dec(it.arguments?.getString("p")), nav) }
+        composable("library/{p}", arg) { LibraryScreen(Nav.dec(it.arguments?.getString("p")), nav, main) }
+        composable("history") { UploadHistoryScreen(nav) }
     }
 }
 
+private data class NavTab(val label: String, val selectedIcon: ImageVector, val unselectedIcon: ImageVector)
+
 @Composable
 fun MainScaffold(nav: NavController, main: MainViewModel) {
-    val items = listOf(
-        "Files" to Icons.Rounded.Folder, "Cloud" to Icons.Rounded.Cloud, "Share" to Icons.Rounded.Share,
-        "Tools" to Icons.Rounded.Handyman, "Settings" to Icons.Rounded.Settings
+    val tabs = listOf(
+        NavTab("Files", Icons.Rounded.Folder, Icons.Outlined.Folder),
+        NavTab("Cloud", Icons.Rounded.Cloud, Icons.Outlined.Cloud),
+        NavTab("Share", Icons.Rounded.Share, Icons.Outlined.Share),
+        NavTab("Tools", Icons.Rounded.Handyman, Icons.Outlined.Handyman)
     )
-    // A restored / out-of-range value must never reach the `when` below.
-    val tab = main.tab.coerceIn(0, items.lastIndex)
-    Scaffold(bottomBar = {
-        Column {
-        MiniPlayer(nav)
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, tonalElevation = 0.dp) {
-            items.forEachIndexed { i, (label, icon) ->
-                NavigationBarItem(selected = tab == i, onClick = { if (main.tab != i) main.tab = i },
-                    icon = { Icon(icon, contentDescription = null) }, label = { Text(label, maxLines = 1) }, alwaysShowLabel = true,
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-                        indicatorColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant))
+    val tab = main.tab.coerceIn(0, tabs.lastIndex)
+
+    // Scrolling content down hides the floating bar, scrolling back up (or reaching the top) shows it again.
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -6f) main.navScrolledAway = true
+                else if (available.y > 6f) main.navScrolledAway = false
+                return Offset.Zero
             }
         }
-        }
-    }) { pad ->
-        androidx.compose.foundation.layout.Box(Modifier.padding(pad)) {
+    }
+    // a different tab always starts with the bar visible
+    LaunchedEffect(tab) { main.navScrolledAway = false }
+    val barVisible = !main.navScrolledAway && !main.forceHideNav
+    SideEffect { main.navShown = barVisible }
+
+    Box(Modifier.fillMaxSize()) {
+        // Active screen fills behind the floating bottom bar
+        Box(Modifier.fillMaxSize().nestedScroll(connection)) {
             when (tab) {
                 0 -> FilesScreen(nav, main)
                 1 -> CloudScreen(main, nav)
                 2 -> ShareScreen(main, nav)
-                3 -> ToolsScreen(nav) { main.tab = 4 }
-                else -> SettingsScreen(nav)
+                else -> ToolsScreen(nav) { nav.navigate("settings") }
+            }
+        }
+
+        // Floating MiniPlayer + Floating Liquid Glass Bottom Nav
+        AnimatedVisibility(
+            visible = barVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = VxSpace.lg, vertical = VxSpace.md),
+                verticalArrangement = Arrangement.spacedBy(VxSpace.sm)
+            ) {
+                MiniPlayer(nav)
+                VxFloatingBottomBar(
+                    tabs = tabs,
+                    selectedIndex = tab,
+                    onSelect = { i -> if (main.tab != i) main.tab = i }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VxFloatingBottomBar(
+    tabs: List<NavTab>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val barShape = RoundedCornerShape(VxRadius.Hero)
+    val pillShape = RoundedCornerShape(VxRadius.Tile)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            .shadow(16.dp, barShape, ambientColor = Color(0x301B2A5C), spotColor = Color(0x301B2A5C))
+            .liquidGlassSurface(shape = barShape, elevated = true)
+            .padding(VxSpace.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(VxSpace.xs)
+    ) {
+        tabs.forEachIndexed { index, item ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(if (selected) 1.9f else 1f)
+                    .fillMaxHeight()
+                    .animateContentSize(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium))
+                    .clip(pillShape)
+                    .then(
+                        if (selected) Modifier.background(Brush.linearGradient(listOf(VxColor.PrimaryGlow, VxColor.Primary)))
+                        else Modifier
+                    )
+                    .clickable { onSelect(index) },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = VxSpace.sm)
+                ) {
+                    Icon(
+                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                        contentDescription = item.label,
+                        tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (selected) {
+                        Spacer(Modifier.width(VxSpace.sm))
+                        Text(
+                            item.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.ExtraBold),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

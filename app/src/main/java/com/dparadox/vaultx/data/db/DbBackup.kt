@@ -38,9 +38,22 @@ object CloudSync {
     }
 }
 
+/**
+ * Empties this app's upload database: the upload list, the backup history and the waiting queue, so backups start
+ * again from zero. Nothing in Telegram or on the phone is deleted. Uploads that are running right now are not stopped.
+ */
+object DbReset {
+    suspend fun run(sl: ServiceLocator) {
+        sl.db.tgDao().clearAll()
+        sl.db.backupDao().clearAll()
+        sl.db.queueDao().clearAll()
+        sl.settings.setDbLastMsg("")
+    }
+}
+
 /** Export / import of the upload database (what was uploaded and backed up) as a JSON file. */
 object DbBackup {
-    data class ImportResult(val uploads: Int, val history: Int)
+    data class ImportResult(val uploads: Int, val history: Int, val channels: Int = 0, val folders: Int = 0)
 
     fun fileName(): String = "vaultx_upload_db_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".json"
 
@@ -49,6 +62,8 @@ object DbBackup {
         val uploads = sl.db.tgDao().list()
         val history = sl.db.backupDao().all()
         val waiting = sl.db.queueDao().notDone()
+        val targets = sl.db.targetDao().list()
+        val folders = sl.db.targetDao().folderList()
         val w = JsonWriter(OutputStreamWriter(out, Charsets.UTF_8))
         w.beginObject()
         w.name("app").value("VaultX")
@@ -74,6 +89,25 @@ object DbBackup {
             w.name("path").value(b.path)
             w.name("size").value(b.size)
             w.name("backedUpAt").value(b.backedUpAt)
+            w.name("chatId").value(b.chatId)
+            w.endObject()
+        }
+        w.endArray()
+        // Backup channels and the folders of each channel (restored on import).
+        w.name("targets").beginArray()
+        for (t in targets) {
+            w.beginObject()
+            w.name("chatId").value(t.chatId)
+            w.name("title").value(t.title)
+            w.name("addedAt").value(t.addedAt)
+            w.endObject()
+        }
+        w.endArray()
+        w.name("folders").beginArray()
+        for (f in folders) {
+            w.beginObject()
+            w.name("chatId").value(f.chatId)
+            w.name("path").value(f.path)
             w.endObject()
         }
         w.endArray()
@@ -113,7 +147,7 @@ object DbBackup {
     }
 
     private fun readHistory(r: JsonReader): BackupRecord? {
-        var fp = ""; var path = ""; var size = 0L; var at = 0L
+        var fp = ""; var path = ""; var size = 0L; var at = 0L; var chat = ""
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
@@ -121,11 +155,41 @@ object DbBackup {
                 "path" -> path = r.nextString()
                 "size" -> size = r.nextLong()
                 "backedUpAt" -> at = r.nextLong()
+                "chatId" -> chat = r.nextString()
                 else -> r.skipValue()
             }
         }
         r.endObject()
-        return if (fp.isNotBlank()) BackupRecord(fp, path, size, at) else null
+        return if (fp.isNotBlank()) BackupRecord(fp, path, size, at, chat) else null
+    }
+
+    private fun readTarget(r: JsonReader): BackupTarget? {
+        var chat = ""; var title = ""; var at = 0L
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "chatId" -> chat = r.nextString()
+                "title" -> title = r.nextString()
+                "addedAt" -> at = r.nextLong()
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        return if (chat.isNotBlank()) BackupTarget(chat, title.ifBlank { chat }, if (at > 0L) at else System.currentTimeMillis()) else null
+    }
+
+    private fun readFolder(r: JsonReader): BackupFolder? {
+        var chat = ""; var path = ""
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "chatId" -> chat = r.nextString()
+                "path" -> path = r.nextString()
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        return if (chat.isNotBlank() && path.isNotBlank()) BackupFolder(chat, path) else null
     }
 
     /** Merges a backup file into the database (nothing is deleted, duplicates are skipped). */
@@ -133,8 +197,11 @@ object DbBackup {
         val r = JsonReader(InputStreamReader(input, Charsets.UTF_8))
         val tg = sl.db.tgDao()
         val bk = sl.db.backupDao()
+        val td = sl.db.targetDao()
         var uploads = 0
         var history = 0
+        var channels = 0
+        var folders = 0
         r.beginObject()
         if (!r.hasNext() || r.nextName() != "app" || r.nextString() != "VaultX") throw IOException("This is not a Vault X database backup")
         while (r.hasNext()) {
@@ -155,10 +222,28 @@ object DbBackup {
                     }
                     r.endArray()
                 }
+                "targets" -> {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        val t = readTarget(r)
+                        if (t != null && td.addTarget(t) >= 0L) channels++
+                    }
+                    r.endArray()
+                }
+                "folders" -> {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        val f = readFolder(r)
+                        if (f != null && td.addFolder(f) >= 0L) folders++
+                    }
+                    r.endArray()
+                }
                 else -> r.skipValue()
             }
         }
         r.endObject()
-        return ImportResult(uploads, history)
+        // A backup that already has channels means the one-time copy of the old settings is not needed.
+        if (channels > 0) sl.settings.setTargetsSeeded(true)
+        return ImportResult(uploads, history, channels, folders)
     }
 }
