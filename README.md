@@ -7,6 +7,17 @@
 Android file manager + Telegram cloud drive (Bot API **or TDLib**) + self-hosted sharing with Cloudflare tunnel (Kotlin, Jetpack Compose, Material 3).
 Package `com.dparadox.vaultx` · minSdk 26 · compile/targetSdk 34
 
+## Screenshots
+<table>
+  <tr>
+    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="180" alt="Files"><br><sub>Files</sub></td>
+    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="180" alt="Cloud"><br><sub>Cloud</sub></td>
+    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="180" alt="Share"><br><sub>Share</sub></td>
+    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="180" alt="Tools"><br><sub>Tools</sub></td>
+    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="180" alt="Tools (scrolled)"><br><sub>Tools (scrolled)</sub></td>
+  </tr>
+</table>
+
 ## Open and run (no manual setup)
 1. Open this folder in **Android Studio Koala (2024.1.1) or newer**.
 2. Let Gradle sync. It downloads automatically:
