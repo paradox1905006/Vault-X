@@ -57,6 +57,7 @@ private val sections: List<Pair<String, String>> = listOf(
 • Tunnel console (Share tab): a mini terminal for testing. Choose files with "Share files…" and the button shows their names; "Go live with selection" creates a real link.
 """,
     "Tools" to """
+• Cache cleaner (Tools): with Root or Shizuku on, it shows the total cache of all apps, cleans them in the background and lists how much each app had and how much was freed.
 • Storage analyzer: largest files and folders, duplicates, empty folders, junk. Delete moves to the bin.
 • Secret vault: import files, they are encrypted (AES-256-GCM) in the app's private storage. Open or export them later. Delete the originals yourself.
 • Themes: Material You, light, dark, AMOLED.

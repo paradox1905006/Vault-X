@@ -145,7 +145,8 @@ fun AppRoot() {
     val nav = rememberNavController()
     val main: MainViewModel = viewModel()
     val arg = listOf(navArgument("p") { type = NavType.StringType })
-    NavHost(nav, "main") {
+    // imePadding: the screen shrinks above the keyboard, so text and fields are never hidden behind it
+    NavHost(nav, "main", modifier = Modifier.imePadding()) {
         composable("main") { MainScaffold(nav, main) }
         composable("settings") { SettingsScreen(nav) }
         composable("image/{p}", arg) { ImageScreen(Nav.dec(it.arguments?.getString("p")), nav) }
@@ -166,6 +167,7 @@ fun AppRoot() {
         composable("zip/{p}", arg) { ZipBrowserScreen(Nav.dec(it.arguments?.getString("p")), nav) }
         composable("library/{p}", arg) { LibraryScreen(Nav.dec(it.arguments?.getString("p")), nav, main) }
         composable("history") { UploadHistoryScreen(nav) }
+        composable("cache") { CacheCleanerScreen(nav) }
     }
 }
 
@@ -193,7 +195,8 @@ fun MainScaffold(nav: NavController, main: MainViewModel) {
     }
     // a different tab always starts with the bar visible
     LaunchedEffect(tab) { main.navScrolledAway = false }
-    val barVisible = !main.navScrolledAway && !main.forceHideNav
+    val keyboardUp = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    val barVisible = !main.navScrolledAway && !main.forceHideNav && !keyboardUp
     SideEffect { main.navShown = barVisible }
 
     Box(Modifier.fillMaxSize()) {

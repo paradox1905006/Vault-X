@@ -174,3 +174,20 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 
 ## v0.1.15 changes
 - Cloud screen: quick on/off switch for Encrypted upload inside the upload destination card. Turning it on without a keystore opens Settings, where the password and key are created.
+
+## v0.1.16 changes
+- Keyboard: every screen now shrinks above the keyboard (imePadding on the NavHost), so text is never hidden behind it. The text editor also has extra room at the end, so the last lines can be scrolled above the keyboard. The floating bottom bar hides while the keyboard is open.
+- Text editor: leaving with unsaved changes (back button or arrow) asks Save / Discard / Cancel.
+- In-app file picker (`InAppFilePicker`) replaces the system picker, which opened other file managers. Used by: Google Drive upload, Secret vault import, keystore import (Encrypted upload), database import. It browses the internal storage newest first, with quick folders, multi-select, and Back goes up one folder.
+- Database export now asks for a target folder with the in-app folder picker and saves the file there (it used the system "Save as" screen).
+- Google Drive upload now uploads the picked files directly instead of copying them to the cache first.
+
+## v0.1.17 changes
+- Version bump only (no code changes since 0.1.16).
+
+## v0.1.18 changes
+- Tools → Cache cleaner (Root or Shizuku): measures the cache of every installed app and shows the total before cleaning. "Clean all caches" runs in the background (leaving the screen is fine). Afterwards it shows the total before and after, how much was cleaned, and a list with each app's cache size and the amount freed. Root empties each app's cache and code_cache (internal and external); Shizuku uses `pm trim-caches` plus the external cache folders. Vault X gives itself usage access through the privileged shell to read per-app sizes (falls back to `dumpsys diskstats`). Cleaning waits while Telegram uploads are running, and Vault X's own cache is not touched.
+
+## v0.1.19 changes
+- Built on the v0.1.16 screens (Cloud screen keeps its section cards: Uploads, Queue, Backup, DB, each opening in its own full-screen window) with every v0.1.18 feature added: Cache cleaner, in-app file picker, keyboard fix (imePadding), text editor save/discard prompt, DB export to a chosen folder, Google Drive direct upload.
+- No v0.1.16 feature or screen was removed.

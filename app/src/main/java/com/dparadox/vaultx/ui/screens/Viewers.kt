@@ -56,9 +56,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-private fun ViewerBar(title: String, nav: NavController, actions: @Composable RowScope.() -> Unit = {}) {
+private fun ViewerBar(title: String, nav: NavController, onBack: () -> Unit = { nav.popBackStack() }, actions: @Composable RowScope.() -> Unit = {}) {
     TopAppBar(title = { Text(title, maxLines = 1) },
-        navigationIcon = { IconButton({ nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back") } },
+        navigationIcon = { IconButton(onBack) { Icon(Icons.Rounded.ArrowBack, "Back") } },
         actions = actions)
 }
 
@@ -129,8 +129,24 @@ fun EditorScreen(path: String, nav: NavController) {
     }
     fun save() { runCatching { file.writeText(text); dirty = false; Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show() }.onFailure { Toast.makeText(ctx, it.message, Toast.LENGTH_LONG).show() } }
 
+    // leaving with unsaved changes asks first, so typing is never lost by accident
+    var confirmExit by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(dirty) { confirmExit = true }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("Save changes?") },
+        text = { Text("${file.name} has changes that are not saved.") },
+        confirmButton = { TextButton({ confirmExit = false; save(); nav.popBackStack() }) { Text("Save") } },
+        dismissButton = {
+            Row {
+                TextButton({ confirmExit = false }) { Text("Cancel") }
+                TextButton({ confirmExit = false; nav.popBackStack() }) { Text("Discard") }
+            }
+        }
+    )
+
     Column(Modifier.fillMaxSize()) {
-        ViewerBar(file.name + if (dirty) " •" else "", nav) {
+        ViewerBar(file.name + if (dirty) " •" else "", nav, onBack = { if (dirty) confirmExit = true else nav.popBackStack() }) {
             IconButton({ showFind = !showFind }) { Icon(Icons.Rounded.FindReplace, "Find & replace") }
             IconButton({ wrap = !wrap }) { Icon(Icons.Rounded.WrapText, "Word wrap") }
             IconButton({ save() }, enabled = dirty) { Icon(Icons.Rounded.Save, "Save") }
@@ -146,10 +162,10 @@ fun EditorScreen(path: String, nav: NavController) {
             else -> {
                 val lines = text.count { it == '\n' } + 1
                 Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    Text((1..lines).joinToString("\n"), Modifier.padding(start = 8.dp, top = 4.dp, end = 8.dp),
+                    Text((1..lines).joinToString("\n"), Modifier.padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 160.dp),
                         style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline))
                     val sm = if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScrollCompat()
-                    BasicTextField(text, { text = it; dirty = true }, sm.padding(4.dp),
+                    BasicTextField(text, { text = it; dirty = true }, sm.padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 160.dp),
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary))
                 }

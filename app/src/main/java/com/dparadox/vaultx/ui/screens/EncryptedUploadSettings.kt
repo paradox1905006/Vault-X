@@ -4,8 +4,6 @@ package com.dparadox.vaultx.ui.screens
 
 import android.os.Environment
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,11 +46,13 @@ internal fun EncryptedUploadControls(sl: ServiceLocator) {
 
     fun toast(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_LONG).show()
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+    var showPicker by remember { mutableStateOf(false) }
+    if (showPicker) InAppFilePicker("Choose your keystore file", multi = false, onDismiss = { showPicker = false }) { f ->
+        showPicker = false
+        scope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
-                    ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { r ->
+                    f.first().bufferedReader().use { r ->
                         val buf = CharArray(65536)
                         val n = r.read(buf)
                         String(buf, 0, maxOf(n, 0))   // a keystore is tiny; anything bigger is not one
@@ -96,7 +96,7 @@ internal fun EncryptedUploadControls(sl: ServiceLocator) {
             }) { Text("Share keystore") }
         }
     }
-    OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("Import keystore (new phone)") }
+    OutlinedButton({ showPicker = true }) { Text("Import keystore (new phone)") }
     Text(
         "On a new phone: import the database first, then import your keystore file here with its password. " +
             "After that, restoring encrypted files decrypts them automatically and saves them as normal files.",

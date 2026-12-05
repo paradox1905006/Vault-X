@@ -79,14 +79,16 @@ fun VaultScreen(nav: NavController) {
     val items by sl.db.vaultDao().all().collectAsState(emptyList())
     val dir = remember { File(ctx.filesDir, "vault").apply { mkdirs() } }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    var showPicker by remember { mutableStateOf(false) }
+    if (showPicker) InAppFilePicker("Import into vault", multi = true, onDismiss = { showPicker = false }) { files ->
+        showPicker = false
         scope.launch(Dispatchers.IO) {
-            uris.forEach { u ->
+            files.forEach { f ->
                 runCatching {
-                    val name = displayName(ctx, u); val stored = UUID.randomUUID().toString()
+                    val stored = UUID.randomUUID().toString()
                     val dst = File(dir, stored)
-                    ctx.contentResolver.openInputStream(u)!!.use { Crypto.encryptStream(it, dst) }
-                    sl.db.vaultDao().insert(VaultItem(originalName = name, storedName = stored, size = dst.length(), addedAt = System.currentTimeMillis()))
+                    f.inputStream().use { Crypto.encryptStream(it, dst) }
+                    sl.db.vaultDao().insert(VaultItem(originalName = f.name, storedName = stored, size = dst.length(), addedAt = System.currentTimeMillis()))
                 }
             }
         }
@@ -98,7 +100,7 @@ fun VaultScreen(nav: NavController) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Secret vault", nav) { IconButton({ picker.launch(arrayOf("*/*")) }) { Icon(Icons.Rounded.Add, "Import") } }
+        Bar("Secret vault", nav) { IconButton({ showPicker = true }) { Icon(Icons.Rounded.Add, "Import") } }
         Text("Imported files are encrypted (AES-256-GCM) inside the app's private storage. Delete the originals yourself after importing.",
             Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
         if (items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Vault is empty") }

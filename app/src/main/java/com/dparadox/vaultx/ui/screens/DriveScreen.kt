@@ -150,20 +150,19 @@ fun DriveScreen(nav: NavController) {
 
     BackHandler(signedIn && (trashMode || path.size > 1)) { if (trashMode) trashMode = false else path.removeAt(path.size - 1) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    var showUploadPicker by remember { mutableStateOf(false) }
+    if (showUploadPicker) InAppFilePicker("Upload to Google Drive", multi = true, onDismiss = { showUploadPicker = false }) { files ->
+        showUploadPicker = false
         scope.launch {
             var ok = 0
-            for ((i, uri) in uris.withIndex()) {
+            for ((i, f) in files.withIndex()) {
                 runCatching {
-                    busy = "Uploading ${i + 1} of ${uris.size}…"; progress = 0f
-                    val f = copyToCache(ctx, uri)
+                    busy = "Uploading ${i + 1} of ${files.size}…"; progress = 0f
                     drive.upload(f, path.last().id) { sent -> progress = if (f.length() > 0) sent.toFloat() / f.length() else null }
-                    f.delete()
                 }.onSuccess { ok++ }.onFailure { toast("Upload failed: ${it.message}") }
             }
             busy = null; progress = null
-            toast("Uploaded $ok of ${uris.size}")
+            toast("Uploaded $ok of ${files.size}")
             load(); refreshStorage()
         }
     }
@@ -251,7 +250,7 @@ fun DriveScreen(nav: NavController) {
                         IconButton({ topMenu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
                         DropdownMenu(topMenu, { topMenu = false }) {
                             DropdownMenuItem(text = { Text("Upload files here") }, leadingIcon = { Icon(Icons.Rounded.CloudUpload, null) },
-                                onClick = { topMenu = false; trashMode = false; picker.launch(arrayOf("*/*")) })
+                                onClick = { topMenu = false; trashMode = false; showUploadPicker = true })
                             DropdownMenuItem(text = { Text("New folder") }, leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null) },
                                 onClick = { topMenu = false; trashMode = false; newFolder = true })
                             DropdownMenuItem(text = { Text("Trash") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) },

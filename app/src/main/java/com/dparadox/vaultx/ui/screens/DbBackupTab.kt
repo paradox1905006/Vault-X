@@ -3,8 +3,6 @@
 package com.dparadox.vaultx.ui.screens
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -119,24 +117,41 @@ fun DbBackupTab(sl: ServiceLocator) {
 
     val waiting = queue.filter { it.status != "DONE" }
 
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch {
-            val r = runCatching {
-                withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)?.use { DbBackup.export(sl, it) } ?: error("Cannot write the file") }
+    var pickExportDir by remember { mutableStateOf(false) }
+    var pickImport by remember { mutableStateOf(false) }
+    val storageRoot = remember { android.os.Environment.getExternalStorageDirectory() }
+
+    if (pickExportDir) {
+        FolderPickerDialog(
+            java.io.File(storageRoot, "Download").takeIf { it.isDirectory } ?: storageRoot, storageRoot,
+            { pickExportDir = false }
+        ) { dir ->
+            pickExportDir = false
+            scope.launch {
+                val r = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val out = FileOps.unique(dir, DbBackup.fileName())
+                        out.outputStream().use { DbBackup.export(sl, it) }
+                        out
+                    }
+                }
+                Toast.makeText(ctx, r.fold({ "Database exported: ${it.path}" }, { "Export failed: ${it.message}" }), Toast.LENGTH_LONG).show()
             }
-            Toast.makeText(ctx, if (r.isSuccess) "Database exported" else "Export failed: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
         }
     }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            val r = runCatching {
-                withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { DbBackup.import(sl, it) } ?: error("Cannot read the file") }
+    if (pickImport) {
+        InAppFilePicker("Choose the database file", multi = false, onDismiss = { pickImport = false }) { picked ->
+            pickImport = false
+            scope.launch {
+                val r = runCatching {
+                    withContext(Dispatchers.IO) { picked.first().inputStream().use { DbBackup.import(sl, it) } }
+                }
+                r.onSuccess {
+                    BackupScheduler.apply(ctx, sl.settings)
+                    Toast.makeText(ctx, "Imported ${it.uploads} uploaded files, ${it.history} backup records, ${it.channels} channels and ${it.folders} folders", Toast.LENGTH_LONG).show()
+                }
+                    .onFailure { Toast.makeText(ctx, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
             }
-            r.onSuccess {
-                BackupScheduler.apply(ctx, sl.settings)
-                Toast.makeText(ctx, "Imported ${it.uploads} uploaded files, ${it.history} backup records, ${it.channels} channels and ${it.folders} folders", Toast.LENGTH_LONG).show()
-            }
-                .onFailure { Toast.makeText(ctx, "Import failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -179,8 +194,8 @@ fun DbBackupTab(sl: ServiceLocator) {
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ exporter.launch(DbBackup.fileName()) }) { Icon(Icons.Rounded.FileUpload, null); Spacer(Modifier.width(4.dp)); Text("Export") }
-                FilledTonalButton({ importer.launch(arrayOf("*/*")) }) { Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(4.dp)); Text("Import") }
+                FilledTonalButton({ pickExportDir = true }) { Icon(Icons.Rounded.FileUpload, null); Spacer(Modifier.width(4.dp)); Text("Export") }
+                FilledTonalButton({ pickImport = true }) { Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(4.dp)); Text("Import") }
             }
         }
         item {
