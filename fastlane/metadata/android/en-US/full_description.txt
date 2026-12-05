@@ -1,0 +1,31 @@
+<b>Vault X – Your Files. Your Cloud. Your Control.</b>
+
+A file manager that also works as your own cloud: back up to Telegram, share files with a private link, and keep everything under your control. No Google Play services needed.
+
+<b>File manager</b>
+• Browse internal storage and SD/USB, list or grid view, sort, search, hidden files, multi-select, copy, cut, paste, rename and properties
+• Recycle bin with restore and auto-clean
+• Create and extract ZIP, 7Z, TAR and GZ archives, and browse inside ZIP files
+• Image viewer, video and music player (background playback), PDF viewer and a text/code editor
+• Storage analyzer and cache cleaner (Root or Shizuku)
+• AES-256 encrypted vault and app lock (biometric/PIN)
+
+<b>Telegram cloud</b>
+• Upload to one or many Telegram channels, groups or Saved Messages (Bot API or TDLib, up to 2 GB per file)
+• Upload queue with pause, resume, retry, speed and time left
+• Scheduled auto backup of chosen folders, with de-duplication
+• Optional encrypted upload (AES-256-GCM) with your own key
+• Restore single files, folders or everything, even with the app closed
+• Database backup that is pinned in your channel
+
+<b>Sharing</b>
+• Share any file or folder with a temporary link
+• Password or username + password, expiry time, 3-wrong-attempts lock and logs
+• Works on your local network and over a public Cloudflare or SSH tunnel
+
+<b>More</b>
+• Google Drive browser with several accounts (bring your own OAuth client)
+• Built-in FTP server
+• Material You design with Liquid Glass look, light, dark and AMOLED themes
+
+Vault X is free software (GPL v3), has no ads and no tracking.

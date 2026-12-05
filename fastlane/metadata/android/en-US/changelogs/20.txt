@@ -1,0 +1,6 @@
+• New: Cache cleaner (Tools, needs Root or Shizuku)
+• In-app file picker for Drive upload, vault import, keystore import and database import
+• Database export lets you choose the folder
+• Screens shrink above the keyboard; the bottom bar hides while typing
+• Text editor asks Save / Discard / Cancel before leaving
+• Google Drive upload sends picked files directly
