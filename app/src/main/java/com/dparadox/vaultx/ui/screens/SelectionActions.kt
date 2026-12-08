@@ -4,9 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -107,4 +112,32 @@ internal suspend fun scanMedia(ctx: Context, paths: List<String>) {
             }
         }
     }
+}
+
+/**
+ * Asked on every delete. "Delete permanently" is a tick box that starts empty each time: left empty the items go to
+ * the recycle bin, ticked they are removed for good. [forcePermanent] (Android/data via Root/Shizuku) cannot use the bin.
+ */
+@Composable
+internal fun DeleteDialog(count: Int, forcePermanent: Boolean, onDismiss: () -> Unit, onConfirm: (permanent: Boolean) -> Unit) {
+    var permanent by remember { mutableStateOf(forcePermanent) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (count == 1) "Delete 1 item?" else "Delete $count items?") },
+        text = {
+            Column {
+                Text(if (permanent) "They will be deleted for good. They cannot be restored." else "They will be moved to the recycle bin.")
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).clickable(enabled = !forcePermanent) { permanent = !permanent },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(permanent, { if (!forcePermanent) permanent = it }, enabled = !forcePermanent)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (forcePermanent) "Delete permanently (required here)" else "Delete permanently")
+                }
+            }
+        },
+        confirmButton = { TextButton({ onConfirm(permanent) }) { Text("Delete") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
 }

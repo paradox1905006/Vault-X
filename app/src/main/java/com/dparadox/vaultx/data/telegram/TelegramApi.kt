@@ -202,6 +202,18 @@ class TelegramApi(private val http: OkHttpClient, private val settings: Settings
         }
     }
 
+    override suspend fun deleteMessage(chatId: String, messageId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = conf()
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("chat_id", chatId.ifBlank { c.chat })
+                .addFormDataPart("message_id", messageId.toString())
+                .build()
+            call(Request.Builder().url("${c.base}/bot${c.token}/deleteMessage").post(body).build())
+            Unit
+        }
+    }
+
     override suspend fun resend(chatId: String, messageId: Long, fileId: String): Result<Sent> = withContext(Dispatchers.IO) {
         runCatching {
             val c = conf()

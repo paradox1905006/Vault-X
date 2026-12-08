@@ -23,6 +23,12 @@ class TrashRepo(private val dao: TrashDao, private val settings: Settings) {
         dao.insert(TrashItem(originalPath = f.path, trashPath = t.path, name = f.name, size = size, deletedAt = System.currentTimeMillis()))
     }
 
+    /** Deletes for good: nothing goes to the recycle bin. */
+    suspend fun deleteNow(f: File) = withContext(Dispatchers.IO) {
+        if (com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(f)) { com.dparadox.vaultx.data.files.PrivilegedAccess.delete(f); return@withContext }
+        require(f.deleteRecursively() || !f.exists()) { "Could not delete ${f.name}" }
+    }
+
     suspend fun restore(i: TrashItem) = withContext(Dispatchers.IO) {
         val orig = File(i.originalPath)
         val parent = orig.parentFile ?: Environment.getExternalStorageDirectory()

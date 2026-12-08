@@ -61,8 +61,11 @@ class FilesViewModel(app: Application, private val saved: SavedStateHandle) : An
         return true
     }
 
-    fun toggle(f: File) { selected = if (f.path in selected) selected - f.path else selected + f.path }
-    fun selectAll() { selected = items.map { it.path }.toSet() }
+    fun toggle(f: File) {
+        selected = if (f.path in selected) selected - f.path else selected + f.path
+        com.dparadox.vaultx.ui.Feedback.select(getApplication())
+    }
+    fun selectAll() { selected = items.map { it.path }.toSet(); com.dparadox.vaultx.ui.Feedback.select(getApplication()) }
     fun selectedFiles(): List<File> { val m = items.associateBy { it.path }; return selected.map { m[it] ?: File(it) } }
 
     fun search(q: String) {
@@ -80,7 +83,14 @@ class FilesViewModel(app: Application, private val saved: SavedStateHandle) : An
         }
     }
 
-    fun delete() { val fs = selectedFiles(); run { fs.forEach { sl.trash.trash(it) } } }
+    /** [permanent] = skip the recycle bin. */
+    fun delete(permanent: Boolean = false) {
+        val fs = selectedFiles()
+        run {
+            fs.forEach { if (permanent) sl.trash.deleteNow(it) else sl.trash.trash(it) }
+            com.dparadox.vaultx.ui.Feedback.delete(getApplication())
+        }
+    }
 
     fun copyOrCut(isCut: Boolean) { clip = selectedFiles(); cut = isCut; selected = emptySet(); message = "${clip.size} item(s) ${if (isCut) "cut" else "copied"}" }
 

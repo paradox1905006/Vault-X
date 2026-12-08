@@ -446,6 +446,19 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         }
     }
 
+    /** Deletes an uploaded message from the chat for everybody. */
+    override suspend fun deleteMessage(chatId: String, messageId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            ready()
+            call(TdApi.DeleteMessages().apply {
+                this.chatId = chatOf(chatId)
+                this.messageIds = longArrayOf(messageId)
+                this.revoke = true
+            })
+            Unit
+        }
+    }
+
     /** Sends the already-uploaded file again to the current upload destination, without uploading it twice. */
     override suspend fun resend(chatId: String, messageId: Long, fileId: String): Result<Sent> = withContext(Dispatchers.IO) {
         runCatching {

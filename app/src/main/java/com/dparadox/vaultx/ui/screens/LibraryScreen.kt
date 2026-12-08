@@ -168,7 +168,10 @@ fun LibraryScreen(key: String, nav: NavController, main: MainViewModel) {
     val visible = remember(files, folderPath, tab) {
         if (folderPath != null) files.filter { (it.parentFile?.path ?: "") == folderPath } else if (tab == 1) files else emptyList()
     }
-    fun toggle(f: File) { selected = if (f.path in selected) selected - f.path else selected + f.path }
+    fun toggle(f: File) {
+        selected = if (f.path in selected) selected - f.path else selected + f.path
+        com.dparadox.vaultx.ui.Feedback.select(ctx)
+    }
     fun selectedFiles(): List<File> = files.filter { it.path in selected }
 
     var busy by remember { mutableStateOf(false) }
@@ -218,6 +221,7 @@ fun LibraryScreen(key: String, nav: NavController, main: MainViewModel) {
     }, bottomBar = {
         if (selecting) {
             val sel = selectedFiles()
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             SelectionActionBar(
                 sel,
                 SelectionCallbacks(
@@ -244,6 +248,7 @@ fun LibraryScreen(key: String, nav: NavController, main: MainViewModel) {
                 ),
                 Modifier.navigationBarsPadding().padding(12.dp)
             )
+            }
         }
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -316,18 +321,23 @@ fun LibraryScreen(key: String, nav: NavController, main: MainViewModel) {
             }
         }
     }
-    if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false },
-        title = { Text("Delete ${selected.size} file(s)?") },
-        text = { Text("They go to the recycle bin.") },
-        confirmButton = {
-            TextButton({
-                val fs = selectedFiles(); confirmDelete = false; selected = emptySet()
-                scope.launch { fs.forEach { runCatching { sl.trash.trash(it) } }; tick++ }
-            }) { Text("Delete") }
-        },
-        dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } }
-    )
+    if (confirmDelete) DeleteDialog(
+        count = selected.size,
+        forcePermanent = false,
+        onDismiss = { confirmDelete = false }
+    ) { permanent ->
+        val fs = selectedFiles(); confirmDelete = false; selected = emptySet()
+        scope.launch {
+            busy = true
+            val err = withContext(Dispatchers.IO) {
+                fs.mapNotNull { f -> runCatching { if (permanent) sl.trash.deleteNow(f) else sl.trash.trash(f) }.exceptionOrNull()?.message }.firstOrNull()
+            }
+            runCatching { scanMedia(ctx, fs.map { it.path }) }
+            busy = false; tick++
+            com.dparadox.vaultx.ui.Feedback.delete(ctx)
+            if (err != null) android.widget.Toast.makeText(ctx, "Failed: $err", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 }
 
 @Composable

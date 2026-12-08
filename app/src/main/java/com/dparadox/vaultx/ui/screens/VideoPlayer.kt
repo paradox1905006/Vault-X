@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -96,6 +97,9 @@ fun PlayerScreen(path: String, nav: NavController) {
     var subtitles by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
+    // Set the moment the user leaves: the video surface is removed and playback stopped *before* the screen
+    // animates out, otherwise the last frame / controls flash for a split second as a small popup.
+    var closing by remember { mutableStateOf(false) }
 
     val exo = remember {
         sl.music.pause()
@@ -150,8 +154,17 @@ fun PlayerScreen(path: String, nav: NavController) {
         }
     }
 
+    val leave: () -> Unit = {
+        if (!closing) {
+            closing = true
+            exo.pause()
+            nav.popBackStack()
+        }
+    }
+    BackHandler(enabled = !closing) { leave() }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
+        if (!closing) AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
                     player = exo
@@ -189,13 +202,13 @@ fun PlayerScreen(path: String, nav: NavController) {
         }
 
         // Locked: only an unlock button is shown (after a tap).
-        AnimatedVisibility(controls && locked, Modifier.align(Alignment.CenterEnd), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(controls && locked && !closing, Modifier.align(Alignment.CenterEnd), enter = fadeIn(), exit = fadeOut()) {
             FilledTonalIconButton({ locked = false; controls = true }, Modifier.padding(end = 16.dp).size(52.dp)) {
                 Icon(Icons.Rounded.LockOpen, "Unlock")
             }
         }
 
-        AnimatedVisibility(controls && !locked, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(controls && !locked && !closing, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize()) {
                 // top bar
                 Row(
@@ -204,7 +217,7 @@ fun PlayerScreen(path: String, nav: NavController) {
                         .statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton({ nav.popBackStack() }) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
+                    IconButton({ leave() }) { Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White) }
                     Text(title, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Box {
                         IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "More", tint = Color.White) }

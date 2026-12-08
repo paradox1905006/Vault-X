@@ -1,22 +1,8 @@
 # Vault X
 
 **Your Files. Your Cloud. Your Control.**
-
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-
 Android file manager + Telegram cloud drive (Bot API **or TDLib**) + self-hosted sharing with Cloudflare tunnel (Kotlin, Jetpack Compose, Material 3).
 Package `com.dparadox.vaultx` · minSdk 26 · compile/targetSdk 34
-
-## Screenshots
-<table>
-  <tr>
-    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="180" alt="Files"><br><sub>Files</sub></td>
-    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="180" alt="Cloud"><br><sub>Cloud</sub></td>
-    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="180" alt="Share"><br><sub>Share</sub></td>
-    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="180" alt="Tools"><br><sub>Tools</sub></td>
-    <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="180" alt="Tools (scrolled)"><br><sub>Tools (scrolled)</sub></td>
-  </tr>
-</table>
 
 ## Open and run (no manual setup)
 1. Open this folder in **Android Studio Koala (2024.1.1) or newer**.
@@ -205,16 +191,3 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 ## v0.1.19 changes
 - Built on the v0.1.16 screens (Cloud screen keeps its section cards: Uploads, Queue, Backup, DB, each opening in its own full-screen window) with every v0.1.18 feature added: Cache cleaner, in-app file picker, keyboard fix (imePadding), text editor save/discard prompt, DB export to a chosen folder, Google Drive direct upload.
 - No v0.1.16 feature or screen was removed.
-
-## License
-Vault X is free software, licensed under the **GNU General Public License v3.0 or later** (GPL-3.0-or-later). See [LICENSE](LICENSE).
-
-Copyright (C) 2026 D.Paradox
-
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
-
-## Store listing (F-Droid / fastlane)
-Store text, changelogs, icon and screenshots are in `fastlane/metadata/android/en-US/`:
-- `title.txt`, `short_description.txt`, `full_description.txt`
-- `changelogs/<versionCode>.txt` (add a new file for every release, e.g. `21.txt`)
-- `images/icon.png` (512x512) and `images/phoneScreenshots/1.png … 5.png`

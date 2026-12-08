@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -182,6 +183,19 @@ fun MainScaffold(nav: NavController, main: MainViewModel) {
         NavTab("Tools", Icons.Rounded.Handyman, Icons.Outlined.Handyman)
     )
     val tab = main.tab.coerceIn(0, tabs.lastIndex)
+
+    // Back on the home screen never closes the app straight away: buzz + ask first (no accidental close).
+    // Declared before the tab screens so their own BackHandlers (folder up, clear selection) take priority.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var confirmExit by remember { mutableStateOf(false) }
+    BackHandler(enabled = !confirmExit) { Feedback.exit(ctx); confirmExit = true }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("Exit Vault X?") },
+        text = { Text("Do you really want to exit?") },
+        confirmButton = { TextButton({ confirmExit = false; Feedback.exit(ctx); ctx.findActivity()?.finish() }) { Text("Yes") } },
+        dismissButton = { TextButton({ confirmExit = false }) { Text("Cancel") } }
+    )
 
     // Scrolling content down hides the floating bar, scrolling back up (or reaching the top) shows it again.
     val connection = remember {

@@ -82,7 +82,7 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
     LaunchedEffect(selecting) { main.forceHideNav = selecting }
     // a new folder starts at the top of its list, so the bar must be visible again
     LaunchedEffect(cur?.path) { main.navScrolledAway = false }
-    var confirmPermanent by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { main.forceHideNav = false } }
 
     BackHandler(enabled = cur != null || vm.selected.isNotEmpty()) {
@@ -184,7 +184,7 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
                 SelectionCallbacks(
                     onCopy = { vm.copyOrCut(false) },
                     onCut = { vm.copyOrCut(true) },
-                    onDelete = { if (sel.any { com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(it) }) confirmPermanent = true else vm.delete() },
+                    onDelete = { confirmDelete = true },
                     onShareLink = { main.shareDraft = sel.map { it.path }; vm.selected = emptySet(); nav.navigate("newlink") },
                     onUpload = { uploadPick = sel },
                     onCompress = { dialog = FileDialog.Compress },
@@ -203,13 +203,14 @@ fun FilesScreen(nav: NavController, main: MainViewModel, vm: FilesViewModel = vi
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (selecting) 84.dp else if (main.navShown) 100.dp else 16.dp))
     }
 
-    if (confirmPermanent) AlertDialog(
-        onDismissRequest = { confirmPermanent = false },
-        title = { Text("Delete permanently?") },
-        text = { Text("Items inside Android/data or Android/obb cannot go to the recycle bin. They are deleted for good.") },
-        confirmButton = { TextButton({ confirmPermanent = false; vm.delete() }) { Text("Delete") } },
-        dismissButton = { TextButton({ confirmPermanent = false }) { Text("Cancel") } }
-    )
+    if (confirmDelete) {
+        val sel = vm.selectedFiles()
+        DeleteDialog(
+            count = sel.size,
+            forcePermanent = sel.any { com.dparadox.vaultx.data.files.PrivilegedAccess.shouldUse(it) },
+            onDismiss = { confirmDelete = false }
+        ) { permanent -> confirmDelete = false; vm.delete(permanent) }
+    }
 
     uploadPick?.let { picked ->
         UploadTargetDialog(sl, picked.size, onDismiss = { uploadPick = null }) { chats -> vm.upload(picked, chats); uploadPick = null }

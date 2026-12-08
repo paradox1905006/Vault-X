@@ -31,6 +31,7 @@ interface TgDao {
     @Query("SELECT COUNT(*) FROM telegram_uploads WHERE chatId = :chat AND messageId = :msg") suspend fun has(chat: String, msg: Long): Int
     @Query("SELECT COUNT(*) FROM telegram_uploads") suspend fun count(): Int
     @Insert suspend fun insert(u: TgUpload)
+    @Query("DELETE FROM telegram_uploads WHERE id = :id") suspend fun delete(id: Long)
     @Query("UPDATE telegram_uploads SET fileName = :name, folderPath = :folder WHERE id = :id")
     suspend fun rename(id: Long, name: String, folder: String)
 }

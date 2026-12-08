@@ -39,6 +39,8 @@ interface TgBackend {
     suspend fun createChat(title: String, channel: Boolean): Result<ChatInfo>
     /** Edit the caption of a message that was uploaded earlier. */
     suspend fun editCaption(chatId: String, messageId: Long, caption: String): Result<Unit>
+    /** Deletes the message (and with it the file) from the chat for everybody. */
+    suspend fun deleteMessage(chatId: String, messageId: Long): Result<Unit>
     /** Send an already uploaded file again to the current destination (no second upload). */
     suspend fun resend(chatId: String, messageId: Long, fileId: String): Result<Sent>
 }
@@ -60,5 +62,6 @@ class TgRouter(private val bot: TelegramApi, private val td: TdlibClient, privat
     override suspend fun listChats() = b().listChats()
     override suspend fun createChat(title: String, channel: Boolean) = b().createChat(title, channel)
     override suspend fun editCaption(chatId: String, messageId: Long, caption: String) = b().editCaption(chatId, messageId, caption)
+    override suspend fun deleteMessage(chatId: String, messageId: Long) = b().deleteMessage(chatId, messageId)
     override suspend fun resend(chatId: String, messageId: Long, fileId: String) = b().resend(chatId, messageId, fileId)
 }

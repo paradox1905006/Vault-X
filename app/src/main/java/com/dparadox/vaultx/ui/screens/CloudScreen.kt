@@ -66,6 +66,7 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
     var picker by remember { mutableStateOf(false) }
     var channelsDialog by remember { mutableStateOf(false) }
     var editUpload by remember { mutableStateOf<TgUpload?>(null) }
+    var deleteUpload by remember { mutableStateOf<TgUpload?>(null) }
     var editQueue by remember { mutableStateOf<QueueItem?>(null) }
     val chatName by sl.settings.tgChatName.collectAsState("")
     // Channels ticked in the picker and their backup folders; the chip row switches which one the Cloud tab shows.
@@ -149,6 +150,17 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                 sl.db.tgDao().insert(u.copy(id = 0, chatId = sent.chatId, messageId = sent.messageId, uploadedAt = System.currentTimeMillis()))
                 Toast.makeText(ctx, "Sent again", Toast.LENGTH_SHORT).show()
             }.onFailure { Toast.makeText(ctx, "Resend failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    // Removes the message from the Telegram channel, then the row from the list.
+    fun deleteFromTelegram(u: TgUpload) {
+        scope.launch {
+            sl.telegram.deleteMessage(u.chatId, u.messageId).onSuccess {
+                sl.db.tgDao().delete(u.id)
+                com.dparadox.vaultx.ui.Feedback.delete(ctx)
+                Toast.makeText(ctx, "Deleted from Telegram", Toast.LENGTH_SHORT).show()
+            }.onFailure { Toast.makeText(ctx, "Delete failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -236,6 +248,15 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
         editUpload?.let { u ->
             InputDialog("Edit caption (folder/name)", if (u.folderPath.isBlank()) u.fileName else u.folderPath + "/" + u.fileName,
                 { editUpload = null }) { saveEdit(u, it); editUpload = null }
+        }
+        deleteUpload?.let { u ->
+            AlertDialog(
+                onDismissRequest = { deleteUpload = null },
+                title = { Text("Delete from Telegram?") },
+                text = { Text("“${u.fileName}” will be removed from the channel for everybody. This cannot be undone.") },
+                confirmButton = { TextButton({ deleteUpload = null; deleteFromTelegram(u) }) { Text("Delete") } },
+                dismissButton = { TextButton({ deleteUpload = null }) { Text("Cancel") } }
+            )
         }
         editQueue?.let { q ->
             InputDialog("Edit caption folder", q.relPath, { editQueue = null }) {
@@ -388,6 +409,8 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                                                 onClick = { menu = false; resend(u) })
                                             DropdownMenuItem(text = { Text("Edit caption") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                                                 onClick = { menu = false; editUpload = u })
+                                            DropdownMenuItem(text = { Text("Delete from Telegram") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                                onClick = { menu = false; deleteUpload = u })
                                         }
                                     }
                                 }
