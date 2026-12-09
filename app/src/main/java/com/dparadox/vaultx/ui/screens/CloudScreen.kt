@@ -243,6 +243,14 @@ fun CloudScreen(main: MainViewModel, nav: androidx.navigation.NavController) {
                 Icon(Icons.Rounded.Dns, null); Spacer(Modifier.width(6.dp)); Text("FTP server", maxLines = 1)
             }
         }
+        Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton({ nav.navigate("stream") }, Modifier.weight(1f)) {
+                Icon(Icons.Rounded.PlayCircle, null); Spacer(Modifier.width(6.dp)); Text("Stream", maxLines = 1)
+            }
+            FilledTonalButton({ nav.navigate("cloudmedia") }, Modifier.weight(1f)) {
+                Icon(Icons.Rounded.PermMedia, null); Spacer(Modifier.width(6.dp)); Text("Media", maxLines = 1)
+            }
+        }
         if (picker) ChatPickerDialog(sl) { picker = false }
         if (channelsDialog) ChannelsDialog(sl) { channelsDialog = false }
         editUpload?.let { u ->

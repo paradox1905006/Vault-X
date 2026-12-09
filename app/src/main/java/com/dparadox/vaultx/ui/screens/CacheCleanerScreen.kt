@@ -5,6 +5,9 @@ package com.dparadox.vaultx.ui.screens
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -73,18 +77,11 @@ fun CacheCleanerScreen(nav: NavController) {
                         }
                     }
                 }
-                is CacheState.Ready -> {
-                    Summary(
-                        title = formatSize(s.total),
-                        sub = "cache in ${s.apps.size} apps",
-                        action = {
-                            Button(enabled = s.total > 0 && priv != "off", onClick = { CacheCleaner.clean(ctx, sl.transfers.state.value.active) }) {
-                                Icon(Icons.Rounded.CleaningServices, null); Spacer(Modifier.width(8.dp)); Text("Clean all caches")
-                            }
-                        }
-                    )
-                    AppList(s.apps, cleaned = false)
-                }
+                is CacheState.Ready -> ReadyView(
+                    s = s,
+                    canClean = priv != "off",
+                    onClean = { picked -> CacheCleaner.clean(ctx, sl.transfers.state.value.active, picked) }
+                )
                 is CacheState.Done -> {
                     Summary(
                         title = "Cleaned " + formatSize((s.before - s.after).coerceAtLeast(0)),
@@ -99,6 +96,74 @@ fun CacheCleanerScreen(nav: NavController) {
 }
 
 private fun formatSize(b: Long) = FileOps.formatSize(b)
+
+/** Checklist of every app (user + system) with a cache: the person picks which ones are cleaned. */
+@Composable
+private fun ReadyView(s: CacheState.Ready, canClean: Boolean, onClean: (Set<String>) -> Unit) {
+    var sel by remember(s) { mutableStateOf(s.apps.map { it.pkg }.toSet()) }
+    var filter by remember { mutableStateOf(0) } // 0 = all, 1 = user apps, 2 = system apps
+    val userCount = s.apps.count { !it.system }
+    val sysCount = s.apps.count { it.system }
+    val shown = remember(s, filter) {
+        s.apps.filter { when (filter) { 1 -> !it.system; 2 -> it.system; else -> true } }
+    }
+    val selSize = s.apps.filter { it.pkg in sel }.sumOf { it.before }
+    val shownSelected = shown.count { it.pkg in sel }
+
+    Summary(
+        title = formatSize(selSize),
+        sub = "${sel.size} of ${s.apps.size} apps selected",
+        action = {
+            Button(enabled = sel.isNotEmpty() && selSize > 0 && canClean, onClick = { onClean(sel) }) {
+                Icon(Icons.Rounded.CleaningServices, null); Spacer(Modifier.width(8.dp)); Text("Clean selected")
+            }
+        }
+    )
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(filter == 0, { filter = 0 }, label = { Text("All (${s.apps.size})") })
+        FilterChip(filter == 1, { filter = 1 }, label = { Text("User ($userCount)") })
+        FilterChip(filter == 2, { filter = 2 }, label = { Text("System ($sysCount)") })
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = shown.isNotEmpty()) {
+            val keys = shown.map { it.pkg }
+            sel = if (shownSelected == shown.size) sel - keys.toSet() else sel + keys
+        }.padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TriStateCheckbox(
+            state = when { shown.isEmpty() || shownSelected == 0 -> ToggleableState.Off; shownSelected == shown.size -> ToggleableState.On; else -> ToggleableState.Indeterminate },
+            onClick = null
+        )
+        Spacer(Modifier.width(12.dp))
+        Text("Select all shown", style = MaterialTheme.typography.labelLarge)
+    }
+    HorizontalDivider()
+    if (shown.isEmpty()) {
+        Text("No app has any cache.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.outline)
+        return
+    }
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp), modifier = Modifier.fillMaxSize()) {
+        items(shown, key = { it.pkg }) { a ->
+            val checked = a.pkg in sel
+            ListItem(
+                modifier = Modifier.clickable { sel = if (checked) sel - a.pkg else sel + a.pkg },
+                leadingContent = { AppIcon(a.pkg) },
+                headlineContent = { Text(a.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text((if (a.system) "System • " else "") + a.pkg, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(formatSize(a.before), style = MaterialTheme.typography.labelLarge)
+                        Checkbox(checked, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
+                    }
+                }
+            )
+        }
+    }
+}
 
 @Composable
 private fun AccessCard(nav: NavController) {

@@ -83,6 +83,25 @@ object VxCrypt {
         return c
     }
 
+    // ---- random access (used for streaming an encrypted video without downloading all of it) ----
+    const val HEADER_LEN = 6 + KID_LEN + PREFIX_LEN
+    const val CHUNK_PLAIN = CHUNK
+    const val CHUNK_SEALED = CHUNK + TAG
+
+    /** Reads key id and nonce prefix from the first [HEADER_LEN] bytes of an encrypted file. */
+    fun parseHeader(head: ByteArray): Pair<String, ByteArray> {
+        if (head.size < HEADER || !head.copyOf(6).contentEquals(MAGIC)) throw IOException("Not a Vault X encrypted file")
+        val kid = head.copyOfRange(6, 6 + KID_LEN).joinToString("") { "%02x".format(it) }
+        return kid to head.copyOfRange(6 + KID_LEN, HEADER)
+    }
+
+    /** Opens one sealed chunk. [last] must be true for the final chunk of the file. */
+    fun decryptChunk(key: ByteArray, prefix: ByteArray, index: Long, last: Boolean, sealed: ByteArray): ByteArray = try {
+        cipher(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), prefix, index, last).doFinal(sealed)
+    } catch (e: AEADBadTagException) {
+        throw IOException("Encrypted file is damaged or cut short")
+    }
+
     fun encryptStream(input: InputStream, out: OutputStream, key: ByteArray) {
         val sk = SecretKeySpec(key, "AES")
         val prefix = ByteArray(PREFIX_LEN).also { rng.nextBytes(it) }

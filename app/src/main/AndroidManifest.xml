@@ -71,6 +71,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".stream.StreamService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".ftp.FtpService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

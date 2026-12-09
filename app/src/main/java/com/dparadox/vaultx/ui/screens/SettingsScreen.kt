@@ -387,6 +387,7 @@ fun SettingsScreen(nav: NavController) {
             OutlinedButton({ nav.navigate("vault") }) { Text("Open secret vault") }
             Text("Bot token is encrypted with an Android Keystore key. Vault files use AES-256-GCM.", style = MaterialTheme.typography.bodySmall)
         }
+        Section("App updates") { UpdatesControls(sl) }
         Section("Help & about") {
             Button({ nav.navigate("help") }, Modifier.fillMaxWidth()) { Text("How to use Vault X") }
             OutlinedButton({ nav.navigate("privacy") }, Modifier.fillMaxWidth()) { Text("Privacy policy & terms") }

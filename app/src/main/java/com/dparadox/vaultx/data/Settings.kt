@@ -40,6 +40,10 @@ class Settings(private val ctx: Context) {
         val uploadDelay = stringPreferencesKey("upload_delay")
         val tunnelProto = stringPreferencesKey("tunnel_protocol")
         val splitSize = stringPreferencesKey("split_size")
+        val streamWifi = booleanPreferencesKey("stream_wifi")
+        val updAuto = booleanPreferencesKey("update_auto_check")
+        val updLast = longPreferencesKey("update_last_check")
+        val updDismissed = stringPreferencesKey("update_dismissed_tag")
         val cfDomain = stringPreferencesKey("cf_domain")
         val cfTunnelToken = stringPreferencesKey("cf_tunnel_token")
         val cfApiToken = stringPreferencesKey("cf_api_token")
@@ -125,6 +129,15 @@ class Settings(private val ctx: Context) {
 
     /** Part size for big files: "auto" (the largest a message can carry), or e.g. "100mb", "500mb", "1gb". */
     val splitSize = f(K.splitSize, "auto");             suspend fun setSplitSize(v: String) = p(K.splitSize, v.trim().lowercase())
+
+    /** Stream links can be opened by other devices on the same Wi-Fi (off = only this phone). */
+    val streamWifi = f(K.streamWifi, true);             suspend fun setStreamWifi(v: Boolean) = p(K.streamWifi, v)
+
+    // ---- app updates (GitHub releases) ----
+    val updateAuto = f(K.updAuto, true);                suspend fun setUpdateAuto(v: Boolean) = p(K.updAuto, v)
+    val updateLastCheck = f(K.updLast, 0L);             suspend fun setUpdateLastCheck(v: Long) = p(K.updLast, v)
+    /** Newest version the user chose "Later" for; the automatic check does not ask again until a newer one appears. */
+    val updateDismissed = f(K.updDismissed, "");        suspend fun setUpdateDismissed(v: String) = p(K.updDismissed, v)
 
     // ---- your own domain on Cloudflare (named tunnel); tokens are stored encrypted ----
     val cfDomain = f(K.cfDomain, "");                   suspend fun setCfDomain(v: String) = p(K.cfDomain, v.trim().lowercase())

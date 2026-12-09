@@ -387,6 +387,66 @@ class TdlibClient(private val ctx: Context, private val settings: Settings) : Tg
         }
     }
 
+    // ---- streaming: read any byte range of an uploaded file without downloading all of it ----
+    class StreamFile(val tdId: Int, val size: Long)
+
+    /** Resolves an uploaded file for ranged reading. */
+    suspend fun streamOpen(remoteId: String): StreamFile = withContext(Dispatchers.IO) {
+        ready()
+        val f = call(TdApi.GetRemoteFile().apply { this.remoteFileId = remoteId }) as TdApi.File
+        StreamFile(f.id, if (f.size > 0) f.size else f.expectedSize)
+    }
+
+    class StreamLink(val tdId: Int, val size: Long, val name: String, val mime: String)
+
+    /** Finds the video of a Telegram message link (https://t.me/channel/123): works for public channels and groups, and for private ones you are a member of. */
+    suspend fun streamResolveLink(url: String): StreamLink = withContext(Dispatchers.IO) {
+        ready()
+        val info = call(TdApi.GetMessageLinkInfo().apply { this.url = url }) as TdApi.MessageLinkInfo
+        var msg: TdApi.Message? = info.message
+        if (msg == null && info.chatId != 0L) {
+            // TDLib did not hand over the message itself: ask for it by the id in the link (server id << 20)
+            val n = Regex("(\\d+)(?:\\?[^/]*)?$").find(url.trim().trimEnd('/'))?.groupValues?.get(1)?.toLongOrNull()
+            if (n != null) msg = runCatching {
+                call(TdApi.GetMessage().apply { chatId = info.chatId; messageId = n shl 20 }) as TdApi.Message
+            }.getOrNull()
+        }
+        val m = msg ?: error("Could not open this message. Is the link public, or are you a member of that chat?")
+        val c = m.content
+        val file: TdApi.File; val name: String; val mime: String
+        when (c) {
+            is TdApi.MessageVideo -> { file = c.video.video; name = c.video.fileName; mime = c.video.mimeType }
+            is TdApi.MessageDocument -> { file = c.document.document; name = c.document.fileName; mime = c.document.mimeType }
+            is TdApi.MessageAnimation -> { file = c.animation.animation; name = c.animation.fileName; mime = c.animation.mimeType }
+            else -> error("This message does not contain a video")
+        }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        require(mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "3gp", "ts")) { "This message does not contain a video" }
+        val size = if (file.size > 0) file.size else file.expectedSize
+        require(size > 0) { "Telegram did not report the file size" }
+        StreamLink(file.id, size, name.ifBlank { "video." + (mime.substringAfter('/', "mp4")) }, mime)
+    }
+
+    /** Downloads bytes [offset, offset+len) (TDLib keeps them at their real offsets in its cache file) and returns them. */
+    suspend fun streamRead(tdId: Int, offset: Long, len: Int, size: Long): ByteArray = withContext(Dispatchers.IO) {
+        ready()
+        val n = minOf(len.toLong(), size - offset).toInt()
+        require(n > 0) { "Nothing to read" }
+        val f = call(TdApi.DownloadFile().apply {
+            fileId = tdId; priority = 32; this.offset = offset; limit = n.toLong(); synchronous = true
+        }) as TdApi.File
+        java.io.RandomAccessFile(f.local.path, "r").use { r ->
+            r.seek(offset)
+            ByteArray(n).also { r.readFully(it) }
+        }
+    }
+
+    /** Frees TDLib's cached copy of a streamed file. */
+    suspend fun streamClose(tdId: Int) = withContext(Dispatchers.IO) {
+        runCatching { call(TdApi.DeleteFile().apply { fileId = tdId }) }
+        Unit
+    }
+
     // ---- destination picker support ----
     private fun role(st: TdApi.ChatMemberStatus): String? = when (st) {
         is TdApi.ChatMemberStatusCreator -> "owner"

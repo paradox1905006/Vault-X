@@ -191,3 +191,9 @@ ui/            MainActivity (lock + permissions), AppRoot (nav), theme, screens/
 ## v0.1.19 changes
 - Built on the v0.1.16 screens (Cloud screen keeps its section cards: Uploads, Queue, Backup, DB, each opening in its own full-screen window) with every v0.1.18 feature added: Cache cleaner, in-app file picker, keyboard fix (imePadding), text editor save/discard prompt, DB export to a chosen folder, Google Drive direct upload.
 - No v0.1.16 feature or screen was removed.
+
+## v0.1.22 changes
+- Settings → App updates: link to the GitHub repository, automatic update check (on app start, at most every 12 hours, can be switched off), manual "Check for updates" that lists every release newer than the installed version, and Download buttons that open the APK in the browser.
+- Cloud → Stream: videos (mp4, mkv, webm, …) uploaded to your channels, searchable and filterable by channel; the selected one plays in the browser straight from Telegram without downloading it first (TDLib mode; encrypted uploads are decrypted on the fly; a Wi-Fi link lets another device on the same Wi-Fi watch too, with a switch, Share and Copy buttons). Paste a t.me message link of a public channel / group to play its video without downloading.
+- Cloud → Media: every folder with photos, videos or audio; tick whole folders and channels, then "Upload now" once or "Auto upload" (added to the scheduled backup, restores like any other backup).
+- Share page redesigned in the style of the login page; delete dialog with a "Delete permanently" tick box; Telegram "Delete from Telegram"; haptics; exit confirmation; video player back-flash fix.

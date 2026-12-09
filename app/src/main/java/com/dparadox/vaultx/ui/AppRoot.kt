@@ -168,6 +168,8 @@ fun AppRoot() {
         composable("zip/{p}", arg) { ZipBrowserScreen(Nav.dec(it.arguments?.getString("p")), nav) }
         composable("library/{p}", arg) { LibraryScreen(Nav.dec(it.arguments?.getString("p")), nav, main) }
         composable("history") { UploadHistoryScreen(nav) }
+        composable("stream") { StreamScreen(nav) }
+        composable("cloudmedia") { CloudMediaScreen(nav) }
         composable("cache") { CacheCleanerScreen(nav) }
     }
 }
@@ -183,6 +185,8 @@ fun MainScaffold(nav: NavController, main: MainViewModel) {
         NavTab("Tools", Icons.Rounded.Handyman, Icons.Outlined.Handyman)
     )
     val tab = main.tab.coerceIn(0, tabs.lastIndex)
+
+    AutoUpdateCheck()
 
     // Back on the home screen never closes the app straight away: buzz + ask first (no accidental close).
     // Declared before the tab screens so their own BackHandlers (folder up, clear selection) take priority.
